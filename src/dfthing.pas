@@ -231,8 +231,9 @@ end;
 procedure TThing.WriteToStream( aStream : TStream );
 begin
   inherited WriteToStream( aStream );
-  aStream.Write( FSprite,  SizeOf( FSprite ) );
-  aStream.Write( FSoundID, SizeOf( FSoundID ) );
+  aStream.Write( FSprite,    SizeOf( FSprite ) );
+  aStream.Write( FMelSprite, SizeOf( FMelSprite ) );
+  aStream.Write( FSoundID,   SizeOf( FSoundID ) );
   aStream.Write( FHP,      SizeOf( FHP ) );
   aStream.Write( FArmor,   SizeOf( FArmor ) );
 
@@ -248,8 +249,9 @@ end;
 constructor TThing.CreateFromStream( aStream : TStream; aContext : TNodeContext; aPerkDefinitions : TPerkDefinitions );
 begin
   inherited CreateFromStream( aStream, aContext );
-  aStream.Read( FSprite,  SizeOf( FSprite ) );
-  aStream.Read( FSoundID, SizeOf( FSoundID ) );
+  aStream.Read( FSprite,    SizeOf( FSprite ) );
+  aStream.Read( FMelSprite, SizeOf( FMelSprite ) );
+  aStream.Read( FSoundID,   SizeOf( FSoundID ) );
   aStream.Read( FHP,      SizeOf( FHP ) );
   aStream.Read( FArmor,   SizeOf( FArmor ) );
 
