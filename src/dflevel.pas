@@ -86,8 +86,9 @@ TLevel = class(TLuaMapNode)
     function DamageTile( aCoord : TCoord2D; aDamage : Integer; aDamageType : TDamageType; aDelay : Integer; aFloor : Boolean = True ) : Boolean;
     // aKilledBy, if set, names the player's killer while it resolves.
     // aItem receives OnAreaDamage for each cell reached; a feature is not
-    // credited as the source of the damage.
-    procedure Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDamageMult : Single = 1.0; const aKilledBy : AnsiString = '' );
+    // credited as the source of the damage. aDirectHit says a being at aCoord
+    // was hit directly, so splash immunity does not protect it.
+    procedure Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDirectHit : Boolean; aDamageMult : Single = 1.0; const aKilledBy : AnsiString = '' );
     procedure Shotgun( aSource, aTarget : TCoord2D; aDamage : TDiceRoll; aDamageMul : Single; aDamageType : TDamageType; aItem : TItem; aDelay : DWord );
     function Respawn( aCoord : TCoord2D ) : TBeing; overload;
     procedure Respawn( aChance : byte ); overload;
@@ -980,7 +981,7 @@ begin
   end;
 end;
 
-procedure TLevel.Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDamageMult : Single = 1.0; const aKilledBy : AnsiString = '' );
+procedure TLevel.Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDirectHit : Boolean; aDamageMult : Single = 1.0; const aKilledBy : AnsiString = '' );
 type TExplosionTarget = record
        Coord    : TCoord2D;
        Distance : Integer;
@@ -1134,7 +1135,7 @@ begin
     if iBeing.Dead then Continue;
     if ( efSelfSafe in aData.Flags ) and ( iBeing = FActiveBeing ) then Continue;
     if efChain in aData.Flags then
-      Explosion( iTarget.Delay, iTarget.Coord, iChain, nil, NewDirection( 0 ) );
+      Explosion( iTarget.Delay, iTarget.Coord, iChain, nil, NewDirection( 0 ), True );
     iKnockback := aData.Knockback;
     if ( efSelfKnockback in aData.Flags ) and ( iBeing = FActiveBeing ) then iKnockback := 2;
     if iKnockback > 0 then
@@ -1145,7 +1146,7 @@ begin
       iBeing.Knockback( iDir, iTarget.Damage / iKnockback, iTarget.Delay );
     end;
     if iBeing.Dead then Continue;
-    if iBeing.Flags[ BF_SPLASHIMMUNE ] and ( aCoord <> iTarget.Coord ) then Continue;
+    if iBeing.Flags[ BF_SPLASHIMMUNE ] and ( ( not aDirectHit ) or ( aCoord <> iTarget.Coord ) ) then Continue;
     iDamage := iTarget.Damage;
     if ( efSelfHalf in aData.Flags ) and ( iBeing = FActiveBeing ) then iDamage := iDamage div 2;
     iBeing.ApplyDamage( iDamage, Target_Torso, aData.DamageType, iSource, iTarget.Delay );
@@ -1161,7 +1162,7 @@ begin
       and ( Item[ iTarget.Coord ] = iTarget.Item ) then
     begin
       if efChain in aData.Flags then
-        Explosion( iTarget.Delay, iTarget.Coord, iChain, nil, NewDirection( 0 ) );
+        Explosion( iTarget.Delay, iTarget.Coord, iChain, nil, NewDirection( 0 ), True );
       DestroyItem( iTarget.Coord );
     end;
     // An earlier callback may have destroyed the item.
@@ -1572,7 +1573,7 @@ begin
   iExplosion.Flags      := [ efAlwaysVisible ];
   for iCount := 1 to 10 do
   begin
-    Explosion( iCount*200, RandomCoord( [ EF_NOBLOCK ] ),iExplosion, nil, NewDirection(0) );
+    Explosion( iCount*200, RandomCoord( [ EF_NOBLOCK ] ),iExplosion, nil, NewDirection(0), True );
     if iCount mod 2 = 0 then
     begin
       FPresentation.Blink( LightRed, 50, (iCount-1) * 200 );
@@ -2009,7 +2010,7 @@ begin
   iTable.Free;
 
   iSource := iState.ToObjectOrNil(iSourceIndex) as TItem;
-  iLevel.Explosion( iLevel.HookDelay + iDelay, iState.ToPosition(2), iData, iSource, NewDirection(0), 1.0, iKilledBy );
+  iLevel.Explosion( iLevel.HookDelay + iDelay, iState.ToPosition(2), iData, iSource, NewDirection(0), True, 1.0, iKilledBy );
   Result := 0;
 end;
 

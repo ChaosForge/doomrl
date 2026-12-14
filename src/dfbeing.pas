@@ -2238,6 +2238,7 @@ var iGameRNG    : TRNG;
     iWall       : TCoord2D;
     iWallHit    : Boolean;
     iWallDamage : Integer;
+    iDirectHit  : Boolean;
 
   // Delay at which the missile reaches the current cell of its path, as its
   // animation shows it. Rays and instant hits arrive when fired.
@@ -2257,6 +2258,7 @@ begin
   iGameRNG   := iLevel.GameRNG;
   iDodged    := False;
   iWallHit   := False;
+  iDirectHit := False;
   iBeing := nil;
   if iLevel.isProperCoord( aTarget ) then
     iBeing := iLevel.Being[ aTarget ];
@@ -2432,8 +2434,9 @@ begin
 
         if not aItem.Flags[ IF_PIERCEHIT ] then
         begin
-          aTarget := iCoord;
-          iHit    := True;
+          aTarget    := iCoord;
+          iHit       := True;
+          iDirectHit := True;
           Break;
         end;
       end;
@@ -2524,7 +2527,7 @@ begin
     if iWallHit
       then iDirection.CreateSmooth( iWall, iCoord )
       else iDirection.CreateSmooth( FPosition, iCoord );
-    iLevel.Explosion( ImpactDelay, iCoord, iExplosion, aItem, iDirection, iDamageMul );
+    iLevel.Explosion( ImpactDelay, iCoord, iExplosion, aItem, iDirection, iDirectHit, iDamageMul );
     if iWallHit then
       iLevel.DamageTile( iWall, iWallDamage, aItem.DamageType, ImpactDelay );
   end;
