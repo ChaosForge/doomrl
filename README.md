@@ -1,6 +1,6 @@
 # drl
 
-DRL a.k.a. "That Trademark", the Roguelike, version 0.10.0
+DRL a.k.a. "That Trademark", the Roguelike, version 0.10.13
 http://drl.chaosforge.org/
 
 ## Foreword
@@ -16,7 +16,7 @@ Parts of this codebase date back to 2002, please do not judge! :P
 
 ## Source
 
-This FreePascal source code release is provided as is. You can try compiling it using the latest version of Lazarus ( http://www.lazarus-ide.org/ ). You will also need the FPC Valkyrie library ( https://github.com/ChaosForge/fpcvalkyrie/ ), version 0.10.0. You will also probably need the binary files of the full game downloadable from http://drl.chaosforge.org/ (in particular the sound, soundhq, music and mp3 folder contents, and the premade drl.wad and core.wad if you don't want to create it yourself).
+This FreePascal source code release is provided as is. You can try compiling it using the latest version of Lazarus ( http://www.lazarus-ide.org/ ). You will also need the FPC Valkyrie library ( https://github.com/ChaosForge/fpcvalkyrie/ ), version 0.10.13. You will also probably need the binary files of the full game downloadable from http://drl.chaosforge.org/ (in particular the sound, soundhq, music and mp3 folder contents, and the premade drl.wad and core.wad if you don't want to create it yourself).
 
 There are two IDEs available: Visual Studio Code and Lazarus. You should only need one of them.
 
