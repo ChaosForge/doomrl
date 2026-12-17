@@ -23,6 +23,48 @@ core.register_blueprint "generator"
 }
 
 function drl.register_generators()
+	local function generate_tiled_level()
+		local setting_list = {
+			{
+				corridor     = 1,
+				subdiv       = 2,
+				trim         = false,
+				rec_settings = {
+					subdiv     = 3,
+					rec_single = 8,
+					rec_min    = coord( 5, 5 ),
+				},
+			},
+			{
+				corridor     = 2,
+				subdiv       = 2,
+				trim         = false,
+				rec_settings = {
+					subdiv     = 3,
+					rec_single = 8,
+					rec_min    = coord( 5, 5 ),
+				},
+			},
+			{
+				corridor    = 0,
+				subdiv      = 16,
+				extra_doors = 8,
+			},
+			{
+				corridor    = 0,
+				subdiv      = 10,
+				extra_doors = 12,
+				dead_ends   = false,
+			},
+			{ corridor = 1, border = 1, },
+			{ corridor = 1, },
+			{ corridor = 2, },
+		}
+		if not generator.generate_tiled_level( table.random_pick( setting_list ) ) then
+			return false
+		end
+		return generator.create_room_list()
+	end
 
 	register_generator "gen_tiled"
 	{
@@ -33,9 +75,8 @@ function drl.register_generators()
 		fluids  = 60,
 		rivers  = 60,
 
-		run        = function() 
-			generator.generate_tiled_level()
-			return generator.create_room_list()
+		run        = function()
+			return generate_tiled_level()
 		end
 	}
 
@@ -67,7 +108,7 @@ function drl.register_generators()
 		post_run   = function()
 			local s = level:find_coord("stairs")
 			local p = player.position
-			if s and p:distance( s ) <= player.vision and level:eye_contact( p, s ) then
+			if s and coord.fast_distance( p, s ) <= player.vision and level:eye_contact( p, s ) then
 				ui.msg_feel( "...Oh, there it is. D'oh.")
 			end
 		end,
@@ -217,23 +258,23 @@ function drl.register_generators()
 			local tries = 100
 			local dim_max = coord( 16, 12 )
 			local dim_min = coord( 7, 6 )
-			local city = area.shrinked( area.FULL, 2 )
+			local city = level:get_area():shrinked( 2 )
 
 			if math.random(3) == 1 then	generator.handle_rivers{ vertical_only = true } end
 		
 			local list = {}
 			for i=1,tries do
-				local room = area.random_subarea( city, coord.random( dim_min, dim_max ) )
+				local room = city:random_subarea( coord.random( dim_min, dim_max ) )
 				if level:scan(room,floor_cell) then
 					room:shrink(1)
 					level:fill( wall_cell, room )
-					level:set_cell( area.random_inner_edge_coord( room ), door_cell )
+					level:set_cell( room:random_inner_edge_coord(), door_cell )
 					room:shrink(1)
 					level:fill( "crate", room )
 					generator.add_room( list, room:expanded() )
 				end
 			end
-			level:transmute( "crate", floor_cell )
+			level:transform( "crate", floor_cell )
 			return list
 		end
 	}
@@ -291,8 +332,7 @@ function drl.register_generators()
 			player:add_history("On @1 he stumbled into a complex full of "..beings[monster].name_plural.."!")
 		end,
 		run        = function() 
-			generator.generate_tiled_level()
-			return generator.create_room_list()
+			return generate_tiled_level()
 		end
 
 	}
@@ -320,8 +360,7 @@ function drl.register_generators()
 			player:add_history("On @1 he stumbled into a complex full of "..beings[monster].name_plural.."!")
 		end,
 		run        = function() 
-			generator.generate_tiled_level()
-			return generator.create_room_list()
+			return generate_tiled_level()
 		end
 	}
 

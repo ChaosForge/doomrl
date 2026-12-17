@@ -89,7 +89,6 @@ register_level "hells_armory"
 			good = "dangerous",
 			desc = "opens the lab",
 
-			color_id = false,
 			perks   = { "perk_lever_description" },
 			runtime = {
 				OnUse = function(self,being)
@@ -104,7 +103,7 @@ register_level "hells_armory"
 					local b = level:drop_being("shambler",coord(6,10))
 					level.status = 1
 					if b then
-						b:play_sound("act")
+						b:play_sound( "act", player.position )
 					end
 					ui.msg("You hear a loud wail!")
 					return true

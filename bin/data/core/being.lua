@@ -214,7 +214,7 @@ function being:flock_target( range, mind, maxd, parea )
 		if b.id == id and b ~= self and self:in_sight( b ) then
 			local c = b.position
 			if closest then
-				local dist = coord.distance( c, pos )
+				local dist = coord.fast_distance( c, pos )
 				if dist < cdist then
 					closest = c
 					cdist = dist
@@ -222,7 +222,7 @@ function being:flock_target( range, mind, maxd, parea )
 				end
 			else
 				closest = c
-				cdist = coord.distance( c, pos )
+				cdist = coord.fast_distance( c, pos )
 			end
 		end
 	end
@@ -232,14 +232,14 @@ function being:flock_target( range, mind, maxd, parea )
 			return closest
 		elseif cdist <= mind then
 			closest = 2*pos - closest
-			area.FULL:clamp_coord(closest)
+			level:clamp_coord(closest)
 			if ( not level:get_being(closest) ) or ( not level:is_passable( closest ) ) then
 				return closest
 			end
 		end
 	end
 
-	local scan = parea or area.around( pos, range ):clamped( area.FULL )
+	local scan = parea or area.around( pos, range ):clamped( level:get_area() )
 	return scan:random_coord()
 end
 
@@ -268,12 +268,7 @@ function being:phase( cell )
 	end
 	if cell then
 		cell = cells[ cell ].nid
-		local targets = {}
-		for c in ( level.data.phase_zone or area.FULL_SHRINKED)() do
-			if level:get_cell( c ) == cell then
-				table.insert( targets, c:clone() )
-			end
-		end
+		local targets = level:find_coords( cell, level.data.phase_zone or level:get_area():shrinked() )
 		if #targets ~= 0 then
 			target = level:drop_coord( table.random_pick( targets ), {EF_NOITEMS,EF_NOBEINGS,block_flag,EF_CANTELE}  )
 		end

@@ -1076,7 +1076,13 @@ function drl.register_beings()
 			explosion  = {
 				delay   = 40,
 				color   = GREEN,
-				content = "acid",
+			},
+			runtime    = {
+				OnAreaDamage = function( self, c, damage )
+					if damage > 20 and level:can_spill( c ) then
+						level:flood_tile( c, "acid" )
+					end
+				end,
 			},
 		},
 
@@ -1295,8 +1301,13 @@ function drl.register_beings()
 			explosion  = {
 				delay = 40,
 				color = RED,
-				flags = { EFRANDOMCONTENT },
-				content = "lava",
+			},
+			runtime    = {
+				OnAreaDamage = function( self, c, damage )
+					if level:can_spill( c ) and ( damage > 20 or math.random( 2 ) == 2 ) then
+						level:flood_tile( c, "lava" )
+					end
+				end,
 			},
 		},
 

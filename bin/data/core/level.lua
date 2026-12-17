@@ -1,27 +1,56 @@
-function level:flood_tile( pos, cell, destroy )
-	local cell_data = cells[ level:get_cell( pos ) ]
-	if not cell_data.flags[ CF_CRITICAL ] then
-		level:set_cell_and_hp( pos, cell )
-		if destroy then 
-			if not cell_data.flags[ CF_LIQUID ] and cell_data.OnDestroy then cell_data.OnDestroy(pos) end
-			level:try_destroy_item( pos )
+-- Starts fluid_id flooding from source, spreading one front step inside
+-- target every tick_rate ticks ( see perk_incremental_flood ). A flood of
+-- fluid_id already in progress gains source as another front cell, and
+-- takes target and tick_rate unless it already covers the whole level.
+function level:start_flood( fluid_id, source, target, tick_rate )
+	local floods = self.data.floods
+	if not floods then
+		floods = {}
+		self.data.floods = floods
+		self:add_perk( "perk_incremental_flood" )
+	end
+	local flood
+	for _,active in ipairs( floods ) do
+		if active.fluid == fluid_id then
+			flood = active
+			break
 		end
 	end
+	if not flood then
+		table.insert( floods, {
+			fluid     = fluid_id,
+			timer     = 0,
+			tick_rate = tick_rate,
+			target    = target:clone(),
+		} )
+	elseif flood.target:size() < self:get_area():size() then
+		flood.target    = target:clone()
+		flood.tick_rate = tick_rate
+	end
+	self:flood_tile( source, fluid_id )
+	self:set_light_flag( source, LFFLOOD, true )
 end
 
-function level:flood( tile, flood_area )
-	local hazard = cells[tile].flags[ CF_HAZARD ]
-	for c in flood_area() do
-		level:flood_tile( c, tile, hazard )
+-- Keeps the floods started with level:start_flood out of fluid_id cells, so
+-- that they never overwrite a dominant flood of fluid_id.
+function level:yield_floods_to( fluid_id )
+	self.data.flood_blocked = generator.merge_cell_lists( generator.cell_lists[ CELLSET_WALLS ], { cells[ fluid_id ].nid } )
+end
+
+function level:is_flooding( fluid_id )
+	local floods = self.data.floods
+	if not floods then return false end
+	for _,flood in ipairs( floods ) do
+		if flood.fluid == fluid_id then return true end
 	end
-	self:recalc_fluids()
+	return false
 end
 
 
 function level:destroy_to( c, cell_id, opt_style )
 	local cell = cells[ level.map[ c ] ]
 	if not cell.flags[ CF_NOCHANGE ] then
-		level:set_cell_and_hp( c, cell_id )
+		level:set_cell( c, cell_id )
 		if opt_style and opt_style > 0 then
 			level:set_raw_style( c, opt_style - 1 )
 		end
@@ -362,6 +391,12 @@ function level:summon(t,opt)
 	return last_being
 end
 
+-- Whether a fluid or other floor cell may be spilled at c, e.g. by an
+-- explosion's OnAreaDamage.
+function level:can_spill( c )
+	return self:is_empty( c, { EF_NOITEMS, EF_NOSTAIRS, EF_NOBLOCK, EF_NOHARM } )
+end
+
 -- Drops a new item, applying the difficulty ammo multiplier if it is ammo
 -- (see item.new_ammo). Without a position nothing is created.
 function level:drop_ammo( id, pos, nohazard, anim )
@@ -467,7 +502,7 @@ end
 function level:push_feature( who, what, c, target, quiet, stupid )
 	local item_id = what.id
 	local name    = what.name
-	if not area.FULL:contains(target) then
+	if not self:get_area():contains(target) then
 		if not quiet then ui.msg( "It doesn't seem to move there." ) end
 		self:play_sound( item_id .. ".movefail", c )
 		return false
@@ -505,6 +540,14 @@ end
 
 function level:items()
 	return self:children("item")
+end
+
+-- Marks every cell that blocks movement or cannot change ( CELLSET_STRUCTURE:
+-- walls, doors, stairs and the like ) as explored.
+function level:reveal_structure()
+	for c in self:coords( generator.cell_lists[ CELLSET_STRUCTURE ] ) do
+		self:set_light_flag( c, LFEXPLORED, true )
+	end
 end
 
 function level:reveal_powerups()

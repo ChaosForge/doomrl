@@ -40,6 +40,7 @@ core.register_blueprint "difficulty"
 	req_skill     = { false, core.TNUMBER, 0 },
 	req_exp       = { false, core.TNUMBER, 0 },
 	speed         = { false, core.TNUMBER, 1 },
+	resist_level  = { false, core.TNUMBER, 0 },
 }
 
 core.register_blueprint "trait"
@@ -52,6 +53,7 @@ core.register_blueprint "trait"
 	master          = { false, core.TBOOL,   false },
 	abbr            = { true,  core.TSTRING },
 	perks           = { false, core.TARRAY( core.TSTRING ) },
+	tags            = { false, core.TARRAY( core.TSTRING ), {} },
 	runtime         = { false, core.TTABLE },
 
 	OnPick          = { false, core.TFUNC }, -- each rank gained
@@ -89,6 +91,7 @@ core.register_blueprint "requirements"
 {
 	winonly    = { false, core.TBOOL },
 	challenge  = { false, core.TSTRING },
+	schallenge = { false, core.TSTRING },
 	difficulty = { false, core.TNUMBER },
 	kills      = { false, core.TNUMBER },
 	trait      = { false, core.TNUMBER },
@@ -207,6 +210,7 @@ core.register_blueprint "perk"
 	OnLevelUp      = { false, core.TFUNC }, -- Player, Item
 	OnNuked        = { false, core.TFUNC }, -- Level
 	OnHitBeing     = { false, core.TFUNC }, -- Item
+	OnAreaDamage   = { false, core.TFUNC }, -- Item: explosion origin, per cell reached (coord, damage, distance)
 	OnEnter        = { false, core.TFUNC }, -- Item
 	OnEnterLevel   = { false, core.TFUNC }, -- Level, Player, Item
 	OnFired        = { false, core.TFUNC }, -- Being, Item
@@ -324,7 +328,6 @@ core.register_blueprint "cell"
 	color      = { false, core.TANY, LIGHTGRAY },
 	coscolor   = { false, core.TTABLE },
 	color_dark = { false, core.TNUMBER, DARKGRAY },
-	color_id   = { false, core.TIDIN("cells") },
 	blcolor    = { false, core.TNUMBER, 0 },
 	armor      = { false, core.TNUMBER, 0 },
 	flags      = { false, core.TFLAGS, {} },
@@ -332,7 +335,7 @@ core.register_blueprint "cell"
 	destroyto  = { false, core.TIDIN("cells"), "" },
 	raiseto    = { false, core.TIDIN("beings"), "" },
 	hp         = { false, core.TNUMBER },
-	affected_by = { false, core.TNUMBER, DAMAGE_NONE },
+	affected_by= { false, core.TFLAGS, {} },
 	set        = { false, core.TNUMBER },
 	move_cost  = { false, core.TNUMBER, 1.0 },
 
@@ -398,7 +401,6 @@ core.register_blueprint "item"
 	name           = { true, core.TSTRING },
 	overlay        = { false, core.TTABLE },
 	color          = { false, core.TNUMBER, LIGHTGRAY },
-	color_id       = { false, core.TANY },
 	sprite         = { true, core.TANY },
 	coscolor       = { false, core.TTABLE },
 	glow           = { false, core.TTABLE },
@@ -583,8 +585,6 @@ core.register_blueprint "item"
 		},
 		[ITEMTYPE_LEVER] = {
 			ascii      = { false, core.TSTRING, "&" },
-			sound_id   = { false, core.TSTRING, core.TIDIN("items") },
-			color_id   = { true,  core.TANY },
 			good       = { true,  core.TSTRING },
 			desc       = { true,  core.TSTRING },
 			warning    = { false, core.TSTRING },

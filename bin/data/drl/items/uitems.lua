@@ -708,10 +708,17 @@ function drl.register_unique_items()
 		explosion  = {
 			delay = 80,
 			color = GREEN,
-			content = "acid",
 		},
 
 		perks = { "perk_uacid" },
+
+		runtime = {
+			OnAreaDamage = function( self, c, damage )
+				if damage > 20 and level:can_spill( c ) then
+					level:flood_tile( c, "acid" )
+				end
+			end,
+		},
 
 		OnCreate = function( self )
 			self.ammo = 0
@@ -1190,8 +1197,9 @@ function drl.register_unique_items()
 				local use    = self.usetime
 				self.usetime = 4
 				ui.msg("Whirlwind!")
+				local level_area = level:get_area()
 				for c in area.around( pos, 1 )() do
-					if c ~= pos and area.FULL:contains( c ) then
+					if c ~= pos and level_area:contains( c ) then
 						being:attack( c )
 					end
 				end

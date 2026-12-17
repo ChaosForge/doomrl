@@ -9,10 +9,26 @@ generator.wall_to_ice = {
 
 ---@diagnostic disable: duplicate-set-field
 
+-- gen.run returns false when generation failed; the level is then reset and
+-- generated again, up to max_attempts times. The RNG is not reseeded, so each
+-- retry differs.
 function generator.run( gen )
-	generator.reset()
 	core.log("generator.run > generating level type : "..gen.id)
-	local room_list = gen.run()
+	local max_attempts = 50
+	local attempt      = 0
+	local room_list
+	repeat
+		attempt = attempt + 1
+		generator.reset()
+		room_list = gen.run()
+		if room_list == false then
+			if attempt >= max_attempts then
+				error( "generator.run > level type "..gen.id.." failed "..max_attempts.." times" )
+			end
+			core.log("generator.run > level generation failed, retrying ("..attempt.."/"..max_attempts..")...")
+			game.reset_level()
+		end
+	until room_list ~= false
 
 	if gen.fluids then
 		if type( gen.fluids ) == "function" then
@@ -50,7 +66,7 @@ function generator.run( gen )
 		elseif type( gen.rooms ) == "table" and room_list then
 			local settings = { count = math.random( gen.rooms[1], gen.rooms[2] ) }
 			generator.handle_rooms( room_list, settings )
-			generator.restore_walls( generator.styles[ level.style ].wall, generator.cell_sets[ CELLSET_FLUIDS ] )
+			generator.fill_edges( generator.styles[ level.style ].wall, nil, generator.cell_sets[ CELLSET_FLUIDS ] )
 		end
 	end
 
@@ -93,6 +109,7 @@ function generator.run( gen )
 	if gen.post_run then gen.post_run() end
 
 	core.log("generator.run > level generated successfully.")
+	generator.last = gen
 end
 
 function generator.being_weight()
@@ -156,7 +173,7 @@ function generator.generate_lava_dungeon()
 	local tries = 3
 	local dim_max = coord( 70, 18 )
 	local dim_min = coord( 10, 8 )
-	local a = area.shrinked( area.FULL, 2 )
+	local a = level:get_area():shrinked( 2 )
 	local even_coord = function ( c )
 		local result = c:clone()
 		if result.x % 2 == 1 then result.x = result.x+1 end
@@ -165,7 +182,7 @@ function generator.generate_lava_dungeon()
 	end
 
 	for i=1,tries do
-		local quad = area.random_subarea( a, coord.random( dim_min, dim_max ) ):clamped( a )
+		local quad = a:random_subarea( coord.random( dim_min, dim_max ) ):clamped( a )
 		quad.a = even_coord( quad.a )
 		quad.b = even_coord( quad.b )
 
@@ -189,28 +206,22 @@ function generator.generate_lava_dungeon()
 	local tries = 8
 	local dim_max = coord( 20, 16 )
 	local dim_min = coord( 12, 10 )
-	local a = area.shrinked( area.FULL, 2 )
+	local a = level:get_area():shrinked( 2 )
 	local list = {}
 	for i=1,tries do
-		local quad = area.random_subarea( a, coord.random( dim_min, dim_max ) ):clamped( a )
-		local good = true
-		for c in quad() do 
-			if level:get_cell(c) == wall_nid then 
-				good = false
-				break
-			end
-		end
+		local quad = a:random_subarea( coord.random( dim_min, dim_max ) ):clamped( a )
+		local good = not level:find_coord( wall_nid, quad )
 		if good then
 			level:fill( floor_cell, quad )
 			quad:shrink(1)
 			level:fill( wall_cell, quad )
-			level:set_cell( area.random_inner_edge_coord( quad ), door_cell )
+			level:set_cell( quad:random_inner_edge_coord(), door_cell )
 			quad:shrink(1)
 			level:fill( "crate", quad )
 			generator.add_room( list, quad:expanded() )
 		end
 	end
-	level:transmute( "crate", floor_cell )
+	level:transform( "crate", floor_cell )
 	return list
 end
 
@@ -246,7 +257,7 @@ function generator.generate_caves_dungeon()
 
 	level:fill( wall_cell )
 
-	generator.run_drunkard_walk( level, area.FULL_SHRINKED, coord( 38, 10 ), math.random(40)+100, floor_cell, nil, true )
+	generator.run_drunkard_walk( level, level:get_area():shrinked(), coord( 38, 10 ), math.random(40)+100, floor_cell, nil, true )
 	drunk( 5,  math.random(40)+35, floor_cell )
 	drunk( amount, step,   fluid )
 	drunk( 40, math.random(40)+25, floor_cell )
@@ -325,7 +336,7 @@ function generator.generate_caves_dungeon()
 
   	ui.msg_feel( set.feeling or "Twisted passages carry the smell of death..." )
 
-	generator.set_permanence( area.FULL )
+	generator.set_permanence( level:get_area() )
 end
 
 function generator.place_blob( start, size, cell )
@@ -340,7 +351,7 @@ function generator.place_blob( start, size, cell )
 		table.remove( visit, idx )
 		if level:around( n, cells ) == 8 then
 			level:set_cell( n, cell ) 
-			for c in n:cross_coords() do 
+			for c in coord.cross( n ) do 
 				if level:get_cell( c ) == floor_cell then
 					table.insert( visit, c:clone() )
 				end
@@ -366,7 +377,7 @@ function generator.generate_caves_2_dungeon()
 	if math.random(4) == 1 then fluid = cells["water"].nid end
 	if math.random(4) == 1 then fluid = cells["acid"].nid end
 	if dlevel > 30 and math.random(3) == 1 then fluid = cells["blood"].nid end
-	local level_area = area.FULL
+	local level_area = level:get_area()
 	local w,h = level_area.b.x, level_area.b.y
 
 	local drunk = function( amount, step, cell )
@@ -382,24 +393,20 @@ function generator.generate_caves_2_dungeon()
 	drunk( 10, math.random(10)+40, floor_cell )
 	drunk( 50, math.random(10)+20, floor_cell )
 
-	for c in level_area:shrinked()() do
-		if level:get_cell(c) == cave_cell and level:around( c, cave_cell ) < 4 then
-			level:set_cell( c, floor_cell )
-		end
-	end
+	generator.transform_around( level, { cave_cell }, floor_cell, { cave_cell }, 0, 3 )
 
-	for c in level_area:shrinked(2)() do
-		if level:get_cell(c) == floor_cell and level:cross_around( c, cave_cell ) > 2 then
-			for k in c:cross_coords() do
+	for c in level:coords( floor_cell, level_area:shrinked(2) ) do
+		if level:cross_around( c, cave_cell ) > 2 then
+			for k in coord.cross( c ) do
 				level:set_cell( k, marker )
 			end
 		end
 	end
 
-	level:transmute( marker, floor_cell )
+	level:transform( marker, floor_cell )
 
 	-- rest of the level will be destructible
-	generator.set_permanence( area.FULL, true, cave_cell )
+	generator.set_permanence( level_area, true, cave_cell )
 
 
 	local bcount = math.random(3) + 2
@@ -409,13 +416,14 @@ function generator.generate_caves_2_dungeon()
 		generator.place_blob( start, count, marker )
 	end
 
-	level:transmute( marker, cave_cell )
+	level:transform( marker, cave_cell )
 
+	local inner_area = level_area:shrinked()
 	local cmax  = math.random( 5, 7 )
 	local count = 0
 	for i = 1,1000 do
 		local dim = coord( math.random( 7,9 ), math.random( 6,9 ) )
-		local a = area.FULL_SHRINKED:random_subarea( dim )
+		local a = inner_area:random_subarea( dim )
 		if level:scan( a, floor_cell ) then
 			a:shrink()
 			level:fill( wall_cell, a )
@@ -434,13 +442,9 @@ function generator.generate_caves_2_dungeon()
 		generator.place_blob( start, count, fluid )
 	end
 
-	level:transmute( marker, floor_cell )
+	level:transform( marker, floor_cell )
 
-	for c in level_area:shrinked()() do
-		if level:get_cell(c) == fluid and level:around( c, fluid ) < 4 then
-			level:set_cell( c, floor_cell )
-		end
-	end
+	generator.transform_around( level, { fluid }, floor_cell, { fluid }, 0, 3 )
 end
 
 function generator.generate_fluids( drunk_area )

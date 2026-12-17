@@ -16,7 +16,7 @@ function drl.register_events()
 
 			generator.wall_to_ice[ generator.styles[ level.style ].wall ] = "iwall"
 
-			for c in area.FULL:coords() do
+			for c in level:get_area():coords() do
 				local cell = generator.wall_to_ice[ cells[level:get_cell( c )].id ]
 				if cell then
 					level:set_cell( c, cell )
@@ -38,7 +38,7 @@ function drl.register_events()
 		OnAdd = function( self )
 			ui.msg_feel( "The walls here seem tough!" )
 			player:add_history( "@1 was a hard nut to crack!" )
-			generator.set_permanence( area.FULL )
+			generator.set_permanence( level:get_area() )
 		end,
 	}
 
@@ -131,7 +131,6 @@ function drl.register_events()
 				cell       = "acid",
 				stairs     = "stairs",
 				min_step   = 60,
-				destroy    = true,
 			}
 		end,
 
@@ -158,7 +157,6 @@ function drl.register_events()
 				cell        = "lava",
 				stairs      = "stairs",
 				min_step    = 40,
-				destroy     = true,
 				rush_danger = 20,
 			}
 		end,
@@ -186,7 +184,6 @@ function drl.register_events()
 				cell        = "blood",
 				stairs      = "stairs",
 				min_step    = 40,
-				destroy     = false,
 				rush_danger = 30,
 			}
 		end,
@@ -222,7 +219,7 @@ function drl.register_events()
 				local list = {}
 				local cp = player.position
 				for b in level:beings() do
-					if not b:is_player() and cp:distance( b.position ) > 9 then
+					if not b:is_player() and coord.fast_distance( cp, b.position ) > 9 then
 						table.insert( list, b )
 					end
 				end
@@ -235,7 +232,7 @@ function drl.register_events()
 					c = level:random_empty_coord( { EF_NOBEINGS, EF_NOITEMS, EF_NOSTAIRS, EF_NOBLOCK, EF_NOHARM, EF_NOSPAWN }, near_area )
 					if c == nil then return end
 					count = count + 1
-				until c:distance( cp ) > 2 and level:eye_contact( c, cp )
+				until coord.fast_distance( c, cp ) > 2 and level:eye_contact( c, cp )
 				local b = table.random_pick( list )
 				-- TODO We need a better way to deal with articles.  Removing this one for now.
 				ui.msg( "Suddenly, "..b.name.." appears near you!" )
@@ -349,7 +346,14 @@ function generator.events_explosion_tick()
 		if type( data.size ) == "table" then
 			range = math.random( data.size[1], data.size[2] )
 		end
-		level:explosion( c, { range = range, delay = 50, damage = data.dice.. "d6", color = LIGHTRED, sound_id = "barrel.explode", flags = { EFRANDOMCONTENT }, content = data.content } )
+		level:explosion( c, { range = range, delay = 50, damage = data.dice.. "d6", color = LIGHTRED, sound_id = "barrel.explode" } )
+		if data.content then
+			for sc in area.around( c, range ):clamped( level:get_area() ):coords() do
+				if coord.fast_distance( c, sc ) <= range and level:can_spill( sc ) and level:eye_contact( c, sc ) and math.random( 2 ) == 2 then
+					level:flood_tile( sc, data.content )
+				end
+			end
+		end
 	end
 end
 

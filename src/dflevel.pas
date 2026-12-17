@@ -9,10 +9,8 @@ unit dflevel;
 interface
 uses sysutils, classes,
      vluagamestack, vluaentitynode, vutil, vvision, vrltools, vnode, vluamapnode, vlua, vrandom, vvector, vparticleengine,
-     dfdata, dfmap, dfthing, dfbeing, dfitem, dfplayer, drlhooks, drlperk, drlmarkers, drldecals, drlparticles, drlgamedata;
-
-const CellWalls   : TCellSet = [];
-      CellFloors  : TCellSet = [];
+     dfdata, dfmap, dfthing, dfbeing, dfitem, dfplayer, drlhooks, drlperk, drlmarkers, drlparticles, drlgamedata,
+     drlpresentation;
 
 type
 
@@ -30,7 +28,9 @@ TLevel = class(TLuaMapNode)
     function IsActive : Boolean;
     procedure AfterGeneration;
     procedure Enter;
-    procedure RecalcFluids;
+    // Recalculates fluid edges if PlaceFluid made them stale. Called by the
+    // presentation, before it samples the map.
+    procedure UpdateFluids;
     procedure Clear;
     procedure FullClear;
     procedure Tick;
@@ -68,13 +68,27 @@ TLevel = class(TLuaMapNode)
 
     function CallHook( aHook : TCellHook; aCellID : Word; aWhat : TThing ) : Variant; overload;
     function CallHook( coord : TCoord2D;  Hook : TCellHook ) : Variant; overload;
-    function CallHook( coord : TCoord2D; aCellID : Word; Hook : TCellHook ) : Variant; overload;
     function CallHook( coord : TCoord2D; What : TThing; Hook : TCellHook ) : Variant; overload;
     procedure CallHook( aHook : Byte; const aParams : array of const );
 
     procedure DropCorpse( aCoord : TCoord2D; CellID : Byte );
-    function DamageTile( aCoord : TCoord2D; aDamage : Integer; aDamageType : TDamageType; aFloor : Boolean = True ) : Boolean;
-    procedure Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDirectHit : Boolean = False; aDamageMult : Single = 1.0 );
+    // The single way to place a fluid after generation: places aFluid at
+    // aCoord with the fluid's hit points, unless the cell there is
+    // CF_CRITICAL; returns whether it was placed. With a CF_HAZARD fluid, a
+    // cell that was not CF_LIQUID calls its OnDestroy hook ( after the
+    // change ), and an item that is neither IF_UNIQUE nor IF_NODESTROY is
+    // destroyed. Decals on the cell disappear with its change. Fluid edges
+    // are updated by UpdateFluids. Generation writes cells directly; Enter
+    // covers it.
+    function PlaceFluid( const aCoord : TCoord2D; aFluid : Byte ) : Boolean;
+    // Delays are presentation delays on the current action's timeline; the
+    // destroy hooks run with HookDelay set to aDelay.
+    function DamageTile( aCoord : TCoord2D; aDamage : Integer; aDamageType : TDamageType; aDelay : Integer; aFloor : Boolean = True ) : Boolean;
+    // aKilledBy, if set, names the player's killer while it resolves.
+    // aItem receives OnAreaDamage for each cell reached; a feature is not
+    // credited as the source of the damage. aDirectHit says a being at aCoord
+    // was hit directly, so splash immunity does not protect it.
+    procedure Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDirectHit : Boolean; aDamageMult : Single = 1.0; const aKilledBy : AnsiString = '' );
     procedure Shotgun( aSource, aTarget : TCoord2D; aDamage : TDiceRoll; aDamageMul : Single; aDamageType : TDamageType; aItem : TItem; aDelay : DWord );
     function Respawn( aCoord : TCoord2D ) : TBeing; overload;
     procedure Respawn( aChance : byte ); overload;
@@ -107,14 +121,12 @@ TLevel = class(TLuaMapNode)
     procedure Blood( aCoord : TCoord2D ); overload;
     procedure Blood( aPosition : TCoord2D; aFrom : TDirection; aAmount : LongInt; aSpray : Boolean;
       aDelay : Integer = 0; aOverkill : Boolean = False ); overload;
-    procedure BloodDecal( aPosition : TCoord2D; aFrom : TDirection; aAmount : LongInt; aRange : Single = 1.0 );
     procedure Kill( aBeing : TBeing );
     procedure UpdateKillState;
     function ActiveBeing : TBeing;
     procedure CalculateVision( aCoord : TCoord2D; aVisionRange : Byte );
 
     procedure Place( aThing : TThing; aCoord : TCoord2D );
-    procedure RevealBeings;
     function EntityFromStream( aStream : TStream; aEntityID : Byte ) : TLuaEntityNode; override;
     constructor CreateFromStream( aStream : TStream; aContext : TNodeContext; aGameRNG : TRNG; aData : TGameData ); reintroduce;
     procedure WriteToStream( aStream : TStream ); override;
@@ -135,17 +147,18 @@ TLevel = class(TLuaMapNode)
     function GetPerkDescription( aID : Integer ) : AnsiString;
 
   private
+    procedure RecalcFluids;
     function GetCellRotationMask( aCell : TCoord2D ) : Byte;
     function GetCellDoorRotation( aCell : TCoord2D ) : Byte;
-    // Whether a landed particle's decal is one of the engine's blood decals.
-    function IsBloodDecal( aSprite : DWord ) : Boolean;
-    function GetBloodDecalSprite( aCoord, aOrigin : TCoord2D; aFloorSprite : DWord = 0 ) : DWord;
-    procedure AddDecal( const aPosition : TVec3f; aDecalSprite : DWord; const aOrigin : TVec3f );
     function CellToID( const aCell : Byte ) : AnsiString; override;
     function  getCell( const aWhere : TCoord2D ) : byte; override;
     procedure putCell( const aWhere : TCoord2D; const aWhat : byte ); override;
     function  getBeing( const coord : TCoord2D ) : TBeing; override;
     function  getItem( const coord : TCoord2D ) : TItem; override;
+    // Calls the cell's OnDestroy( coord, damage_type ) hook, if defined.
+    procedure CallDestroyHook( aCoord : TCoord2D; aCellID : Word; aDamageType : TDamageType );
+    // Presents a change of the cell with the current HookDelay.
+    procedure HoldCellChange( const aCoord : TCoord2D );
   private
     FPlayer        : TPlayer; // Borrowed from Session; nil before/after a run.
     FRunStatus     : TRunStatus; // Borrowed from Session, which outlives the level.
@@ -164,6 +177,9 @@ TLevel = class(TLuaMapNode)
     FAccuracyBonus : Integer;
 
     FActiveBeing   : TBeing;
+    FHookDelay     : Integer;
+    // Set by PlaceFluid and Enter; cleared by UpdateFluids.
+    FFluidsDirty   : Boolean;
 
     FFeeling       : AnsiString;
     FMusicID       : AnsiString;
@@ -171,7 +187,6 @@ TLevel = class(TLuaMapNode)
     FAbbr          : AnsiString;
 
     FMarkers       : TMarkerStore;
-    FDecals        : TDecalStore;
     FParticles     : TParticleStore;
     FPerks         : TPerks;
   private
@@ -192,8 +207,13 @@ TLevel = class(TLuaMapNode)
     property Data      : TGameData                  read FData;
     property Markers   : TMarkerStore               read FMarkers;
     property Particles : TParticleStore             read FParticles;
-    property Decals    : TDecalStore                read FDecals;
     property AccuracyBonus : Integer                read FAccuracyBonus;
+    // Presentation delay of the event being resolved, on the current
+    // action's timeline. Cell changes and things added or removed meanwhile
+    // are presented after it, and Lua explosion delays are relative to it.
+    // Set and restored by the routines that know the timing: DamageTile,
+    // Explosion, Shotgun, TBeing.Kill and TBeing.Knockback.
+    property HookDelay     : Integer                read FHookDelay write FHookDelay;
     property Item     [ Index : TCoord2D ] : TItem  read getItem;
     property Being    [ Index : TCoord2D ] : TBeing read getBeing;
     property CellBottom [ Index : TCoord2D ] : Byte read getCellBottom;
@@ -226,9 +246,7 @@ TLevel = class(TLuaMapNode)
 implementation
 
 uses math, typinfo,
-     vlualibrary, vgenerics, vluatools, vdebug, vmath;
-
-type TProcessedUIDList = specialize TGArray<TUID>;
+     vlualibrary, vluatools, vdebug, vmath;
 
 procedure TLevel.ScriptLevel(script : string);
 begin
@@ -328,13 +346,6 @@ begin
   Add( aThing, aCoord );
 end;
 
-procedure TLevel.RevealBeings;
-var iNode : TNode;
-begin
-  for iNode in Self do
-    if iNode is TBeing then
-      TBeing(iNode).AnimCount := 0;
-end;
 
 function TLevel.EntityFromStream ( aStream : TStream; aEntityID : Byte ) : TLuaEntityNode;
 begin
@@ -365,7 +376,6 @@ begin
   FAbbr        := aStream.ReadAnsiString();
 
   FMarkers     := TMarkerStore.CreateFromStream( aStream );
-  FDecals      := TDecalStore.CreateFromStream( aStream );
   FParticles   := TParticleStore.Create( FContext.UIDs );
   FPerks       := TPerks.CreateFromStream( aStream, Self, FData.Perks );
 
@@ -395,7 +405,6 @@ begin
   aStream.WriteAnsiString( FAbbr );
 
   FMarkers.WriteToStream( aStream );
-  FDecals.WriteToStream( aStream );
   FPerks.WriteToStream( aStream );
 
 //    FActiveBeing : TBeing;
@@ -424,7 +433,6 @@ begin
   Assert( dfdata.EF_NOBEINGS = vluamapnode.EF_NOBEINGS );
 
   FMarkers   := TMarkerStore.Create;
-  FDecals    := TDecalStore.Create;
   FParticles := TParticleStore.Create( FContext.UIDs );
   FPerks     := TPerks.Create( Self, FData.Perks );
   FIndex     := 0;
@@ -453,40 +461,6 @@ end;
 procedure TLevel.InitializeParticles( aEngine : TParticleEngine );
 begin
   FParticles.Initialize( FData.Emitters, aEngine );
-  if aEngine <> nil then aEngine.DecalCallback := @AddDecal;
-end;
-
-function TLevel.IsBloodDecal( aSprite : DWord ) : Boolean;
-var iDecal : DWord;
-begin
-  if aSprite = 0 then Exit( False );
-  for iDecal in FPresentation.EngineSprites.BloodDecals do
-    if iDecal = aSprite then Exit( True );
-  Exit( False );
-end;
-
-procedure TLevel.AddDecal( const aPosition : TVec3f; aDecalSprite : DWord; const aOrigin : TVec3f );
-var iPos    : TVec2i;
-    iCoord  : TCoord2D;
-    iOrigin : TCoord2D;
-begin
-  iPos.X := Round( aPosition.X ) + 16;
-  iPos.Y := Round( aPosition.Y ) + 16;
-  iCoord := NewCoord2D( ( iPos.X + 16 ) div 32, ( iPos.Y + 16 ) div 32 );
-  if IsBloodDecal( aDecalSprite ) then
-  begin
-    iOrigin := NewCoord2D( ( Round( aOrigin.X ) + 32 ) div 32,
-      ( Round( aOrigin.Y ) + 32 ) div 32 );
-    aDecalSprite := GetBloodDecalSprite( iCoord, iOrigin, aDecalSprite );
-    if aDecalSprite = 0 then Exit;
-  end
-  else
-  begin
-    if not isProperCoord( iCoord ) then Exit;
-    if cellFlagSet( iCoord, CF_LIQUID ) then Exit;
-    if cellFlagSet( iCoord, CF_BLOCKMOVE ) then Exit;
-  end;
-  FDecals.Add( iPos, aDecalSprite );
 end;
 
 procedure TLevel.Init( aTable : TLuaTable; aIndex : Integer; aDifficulty : Byte );
@@ -550,7 +524,7 @@ var iCoord : TCoord2D;
 begin
   for iCoord in FArea do
     CalculateRotation( iCoord );
-  RecalcFluids;
+  FFluidsDirty := True;
   for iCoord in FArea do
     HitPoints[iCoord] := FData.Cells[GetCell(iCoord)].HP;
 end;
@@ -614,6 +588,14 @@ begin
     iFlags := FData.Cells[iCell].Sprite[0].Flags;
     if SF_DOORHACK in iFlags then FMap.Rotation[aCoord.x,aCoord.y] := GetCellDoorRotation( aCoord );
   end;
+  NoteChange;
+end;
+
+procedure TLevel.UpdateFluids;
+begin
+  if not FFluidsDirty then Exit;
+  FFluidsDirty := False;
+  RecalcFluids;
 end;
 
 procedure TLevel.RecalcFluids;
@@ -649,6 +631,7 @@ begin
 
       FMap.Rotation[iC.x,iC.y] := iValue;
   end;
+  NoteChange;
 end;
 
 procedure TLevel.Clear;
@@ -657,7 +640,7 @@ begin
   DestroyChildren;
   ClearEntities;
   FMarkers.Clear;
-  FDecals.Clear;
+  FPresentation.Clear;
   FPerks.Clear;
   FParticles.Clear;
 end;
@@ -670,7 +653,7 @@ begin
   ClearAll;
   ClearEntities;
   FMarkers.Clear;
-  FDecals.Clear;
+  FPresentation.Clear;
   iFloorCell  := 0;
   iFloorStyle := 0;
   if FStyle > 0 then
@@ -760,15 +743,23 @@ begin
 end;
 
 function TLevel.CallHook( coord : TCoord2D; Hook: TCellHook ) : Variant;
+var iCellID : Byte;
 begin
-  Exit( CallHook( Coord, GetCell(coord), Hook ) );
+  iCellID := GetCell( coord );
+  if Hook in FData.Cells[ iCellID ].Hooks
+    then CallHook := FContext.Lua.ProtectedCall( [ 'cells', iCellID, CellHooks[ Hook ] ], [LuaCoord(coord)] )
+    else CallHook := False;
 end;
 
-function TLevel.CallHook( coord : TCoord2D; aCellID : Word; Hook: TCellHook ) : Variant;
+procedure TLevel.CallDestroyHook( aCoord : TCoord2D; aCellID : Word; aDamageType : TDamageType );
 begin
-  if Hook in FData.Cells[ aCellID ].Hooks
-    then CallHook := FContext.Lua.ProtectedCall( [ 'cells', aCellID, CellHooks[ Hook ] ], [LuaCoord(coord)] )
-    else CallHook := False;
+  if CellHook_OnDestroy in FData.Cells[ aCellID ].Hooks then
+    FContext.Lua.ProtectedCall( [ 'cells', aCellID, CellHooks[ CellHook_OnDestroy ] ], [ LuaCoord( aCoord ), Ord( aDamageType ) ] );
+end;
+
+procedure TLevel.HoldCellChange( const aCoord : TCoord2D );
+begin
+  if FHookDelay > 0 then FPresentation.HoldCell( aCoord, FHookDelay );
 end;
 
 function TLevel.CallHook(coord: TCoord2D; What: TThing; Hook: TCellHook) : Variant;
@@ -805,17 +796,21 @@ begin
   FPerks.CallHook( aHook, aParams );
 end;
 
-function TLevel.DamageTile( aCoord : TCoord2D; aDamage : Integer; aDamageType : TDamageType; aFloor : Boolean = True ) : Boolean;
-var iCellID  : Byte;
-    iHeavy   : Boolean;
-    iFeature : TItem;
-    iNode    : TNode;
-    iDamage  : Integer;
+function TLevel.DamageTile( aCoord : TCoord2D; aDamage : Integer; aDamageType : TDamageType; aDelay : Integer; aFloor : Boolean = True ) : Boolean;
+var iCellID    : Byte;
+    iHeavy     : Boolean;
+    iFeature   : TItem;
+    iNode      : TNode;
+    iDamage    : Integer;
+    iHookDelay : Integer;
 begin
   Result := False;
   if not isProperCoord( aCoord )      then Exit;
   if LightFlag[ aCoord, lfPermanent ] then Exit;
   if LightFlag[ aCoord, lfFresh ]     then Exit;
+
+  iHookDelay := FHookDelay;
+  FHookDelay := aDelay;
 
   iHeavy   := aDamageType in [Damage_Acid, Damage_Fire, Damage_Plasma, Damage_SPlasma];
   iCellID  := Cell[ aCoord ];
@@ -841,18 +836,19 @@ begin
     begin
 
       if CF_CORPSE in FData.Cells[ iCellID ].Flags then
-        playSound( 'gib', aCoord );
+        playSound( 'gib', aCoord, aDelay );
 
       if FData.Cells[ iCellID ].destroyto = '' then
       begin
         FMap.Style[aCoord.x,aCoord.y] := FlrStyle[aCoord];
+        NoteChange;
         Cell[ aCoord ] := Floor[aCoord];
       end
       else
         Cell[ aCoord ] := FContext.Lua.Defines[ FData.Cells[ iCellID ].destroyto ];
 
       Result := True;
-      CallHook( aCoord, iCellID, CellHook_OnDestroy );
+      CallDestroyHook( aCoord, iCellID, aDamageType );
     end;
   end;
 
@@ -874,16 +870,17 @@ begin
   end;
 
   iCellID := Cell[ aCoord ];
-  if ( aDamage > 0 ) and ( FData.Cells[ iCellID ].AffectedBy <> Damage_None ) and
-    ( FData.Cells[ iCellID ].AffectedBy = aDamageType ) and ( HitPoints[ aCoord ] > 0 ) then
+  if ( aDamage > 0 ) and ( aDamageType in FData.Cells[ iCellID ].AffectedBy ) and ( HitPoints[ aCoord ] > 0 ) then
   begin
     HitPoints[ aCoord ] := Max( 0, HitPoints[ aCoord ] - aDamage );
     if HitPoints[ aCoord ] = 0 then
     begin
       Result := True;
-      CallHook( aCoord, iCellID, CellHook_OnDestroy );
+      CallDestroyHook( aCoord, iCellID, aDamageType );
     end;
   end;
+
+  FHookDelay := iHookDelay;
 end;
 
 
@@ -894,7 +891,6 @@ begin
   Clear;
   FreeAndNil( FParticles );
   FreeAndNil( FMarkers );
-  FreeAndNil( FDecals );
   FreeAndNil( FPerks );
   inherited Destroy;
 end;
@@ -957,6 +953,8 @@ end;
 procedure TLevel.Remove ( Node : TNode ) ;
 begin
   if FActiveBeing = Node then FActiveBeing := nil;
+  if ( FHookDelay > 0 ) and ( Node is TThing ) then
+    FPresentation.LingerThing( TThing( Node ), FHookDelay );
   inherited Remove( Node );
 end;
 
@@ -967,11 +965,15 @@ begin
   if aThing is TBeing then
     TBeing(aThing).LastPos := aWhere;
   Displace( aThing, aWhere );
+  if FHookDelay > 0 then
+    FPresentation.HideThing( aThing, FHookDelay );
 end;
 
 procedure TLevel.DropCorpse(aCoord: TCoord2D; CellID: Byte);
+var iFlags : TFlags;
 begin
-  if Cell[ aCoord ] in CellFloors then
+  iFlags := FData.Cells[ Cell[ aCoord ] ].Flags;
+  if ( CF_CORPSE in iFlags ) or not ( ( CF_BLOCKMOVE in iFlags ) or ( CF_NOCHANGE in iFlags ) ) then
   begin
     Cell[ aCoord ] := CellID;
     LightFlag[ aCoord, lfFresh ]     := True;
@@ -979,20 +981,40 @@ begin
   end;
 end;
 
-procedure TLevel.Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDirectHit : Boolean = False; aDamageMult : Single = 1.0 );
-var iC          : TCoord2D;
-    iDamage     : Integer;
-    iDir        : TDirection;
-    iKnockback  : Byte;
-    iBeing      : TBeing;
-    iBeingUID   : TUID;
-    iChain      : TExplosionData;
-    iPointDelay : Integer;
-    iDistance   : Integer;
-    iProcessed  : TProcessedUIDList;
+procedure TLevel.Explosion( aDelay : Integer; aCoord : TCoord2D; aData : TExplosionData; aItem : TItem; aKnockback : TDirection; aDirectHit : Boolean; aDamageMult : Single = 1.0; const aKilledBy : AnsiString = '' );
+type TExplosionTarget = record
+       Coord    : TCoord2D;
+       Distance : Integer;
+       Delay    : Integer;
+       Damage   : Integer;
+       Being    : TBeing;
+       Item     : TItem;
+     end;
+var iC            : TCoord2D;
+    iChain        : TExplosionData;
+    iCells        : array of TCoord2D;
+    iTargets      : array of TExplosionTarget;
+    iTarget       : TExplosionTarget;
+    iBeings       : array of Integer;
+    iCount        : Integer;
+    iBeingCount   : Integer;
+    iIndex        : Integer;
+    iSwap         : Integer;
+    iTemp         : Integer;
+    iDamage       : Integer;
+    iDistance     : Integer;
+    iDir          : TDirection;
+    iKnockback    : Byte;
+    iBeing        : TBeing;
+    iKilledBy     : Boolean;
+    iPrevKilledBy : AnsiString;
+    iPrevMelee    : Boolean;
+    iHookDelay    : Integer;
+    iAreaHook     : Boolean;
+    iSource       : TItem;
 
   function ShotContact( aTarget : TCoord2D ) : Boolean;
-  var iRay : TVisionRay;
+  var iRay      : TVisionRay;
       iRayCoord : TCoord2D;
   begin
     if aTarget = aCoord then Exit( True );
@@ -1006,83 +1028,159 @@ var iC          : TCoord2D;
     until iRay.Done;
     Exit( True );
   end;
+
+  // Fills iCells with the cells in range the explosion reaches, or all of
+  // them if aAll; returns their count.
+  function CollectCells( aAll : Boolean ) : Integer;
+  var iCell : TCoord2D;
+  begin
+    SetLength( iCells, Sqr( 2 * aData.Range + 1 ) );
+    Result := 0;
+    for iCell in NewArea( aCoord, aData.Range ).Clamped( FArea ) do
+      if ( Distance( iCell, aCoord ) <= aData.Range ) and ( aAll or ShotContact( iCell ) ) then
+      begin
+        iCells[ Result ] := iCell;
+        Inc( Result );
+      end;
+  end;
+
 begin
   if not isProperCoord( aCoord ) then Exit;
 
-  FPresentation.Explosion( aDelay, aCoord, aData );
-
-  iProcessed := TProcessedUIDList.Create;
-  try
-    ClearLightMapBits( [lfFresh] );
-
-    if efChain in aData.Flags then
-    begin
-      iChain         := aData;
-      iChain.Range   := Max( aData.Range div 2 - 1, 1 );
-      iChain.SoundID := '';
-      iChain.Flags   := [];
-      iChain.Damage.Reset;
-      iChain.ContentID := 0;
-    end;
-
-    if not aData.Damage.IsZero then
-    for iC in NewArea( aCoord, aData.Range ).Clamped( FArea ) do
-      if Distance( iC, aCoord ) <= aData.Range then
-        begin
-          if not ShotContact( iC ) then Continue;
-          iDamage   := aData.Damage.Roll( FGameRNG );
-          iDistance := Distance( iC, aCoord );
-          iPointDelay := aDelay + iDistance * aData.Delay;
-          if not (efNoDistanceDrop in aData.Flags) then
-            iDamage := iDamage div Max(1,(iDistance+1) div 2);
-          iDamage := Math.Floor( iDamage * aDamageMult );
-          DamageTile( iC, iDamage, aData.DamageType );
-          iBeing := Being[iC];
-          if iBeing <> nil then
-          begin
-            iBeingUID := iBeing.UID;
-            if iProcessed.IndexOf( iBeingUID ) >= 0 then Continue;
-            if (efSelfSafe in aData.Flags) and ( iBeing = FActiveBeing ) then Continue;
-            iProcessed.Push( iBeingUID );
-            if efChain in aData.Flags then
-              Explosion( iPointDelay, iC, iChain, nil, NewDirection(0) );
-            iKnockback := aData.Knockback;
-            if (efSelfKnockback in aData.Flags) and ( iBeing = FActiveBeing ) then iKnockback := 2;
-            if iKnockback > 0 then
-            begin
-              if aCoord = iC
-                then iDir := aKnockback
-                else iDir.CreateSmooth( aCoord, iC );
-              iBeing.Knockback( iDir, iDamage / iKnockback );
-            end;
-            if not iBeing.Dead then
-            begin
-              if (iBeing.Flags[BF_SPLASHIMMUNE]) and (aCoord <> iC) then Continue;
-              if (efSelfHalf in aData.Flags) and ( iBeing = FActiveBeing ) then iDamage := iDamage div 2;
-              iBeing.ApplyDamage( iDamage, Target_Torso, aData.DamageType, aItem, iPointDelay );
-            end;
-          end;
-          if ( iDamage > 10 ) and ( Item[iC] <> nil ) and (not Item[iC].isFeature) then
-          begin
-            if efChain in aData.Flags then Explosion( iPointDelay, iC, iChain, nil, NewDirection(0) );
-            DestroyItem( iC );
-          end;
-          if (aData.ContentID <> 0) and isEmpty( iC, [ EF_NOITEMS, EF_NOSTAIRS, EF_NOBLOCK, EF_NOHARM ] ) then
-          begin
-            if (iDamage > 20) or ((efRandomContent in aData.Flags) and (FGameRNG.RLongInt( 2 ) = 1)) then
-            begin
-              Cell[iC]      := aData.ContentID;
-              HitPoints[iC] := FData.Cells[ aData.ContentID ].HP;
-            end;
-          end;
-        end;
-    if aData.ContentID <> 0 then RecalcFluids;
-  finally
-    FreeAndNil( iProcessed );
+  if aData.Damage.IsZero then
+  begin
+    // Only visual; no gameplay follows.
+    iCount := CollectCells( efAlwaysVisible in aData.Flags );
+    FPresentation.Explosion( aDelay, aCoord, aData, Slice( iCells, iCount ) );
+    Exit;
   end;
+
+  ClearLightMapBits( [lfFresh] );
+
+  if efChain in aData.Flags then
+  begin
+    iChain           := aData;
+    iChain.Range     := Max( aData.Range div 2 - 1, 1 );
+    iChain.SoundID   := '';
+    iChain.Flags     := [];
+    iChain.Damage.Reset;
+  end;
+
+  // A feature (e.g. a barrel) is where the blast comes from, not a weapon.
+  iSource := aItem;
+  if ( iSource <> nil ) and iSource.isFeature then iSource := nil;
+  iAreaHook := ( aItem <> nil ) and aItem.HasHook( Hook_OnAreaDamage );
+
+  iKilledBy := ( aKilledBy <> '' ) and ( not FPlayer.Dying );
+  if iKilledBy then
+  begin
+    iPrevKilledBy := FPlayer.KilledBy;
+    iPrevMelee    := FPlayer.KilledMelee;
+    FPlayer.SetKilledBy( aKilledBy, False );
+  end;
+
+  // Resolve contact, damage, and what each cell holds against the state at
+  // the start of the blast, so that destroyed walls, knockback, and kills
+  // cannot change which cells and things it reaches. Destruction is
+  // deferred, so the recorded references stay valid and are checked through
+  // Dead.
+  iCount := CollectCells( False );
+  SetLength( iTargets, iCount );
+  SetLength( iBeings, iCount );
+  iBeingCount := 0;
+  for iIndex := 0 to iCount - 1 do
+  begin
+    iC        := iCells[ iIndex ];
+    iDistance := Distance( iC, aCoord );
+    iDamage   := aData.Damage.Roll( FGameRNG );
+    if not ( efNoDistanceDrop in aData.Flags ) then
+      iDamage := iDamage div Max( 1, ( iDistance + 1 ) div 2 );
+    iTarget.Coord    := iC;
+    iTarget.Distance := iDistance;
+    iTarget.Delay    := aDelay + iDistance * aData.Delay;
+    iTarget.Damage   := Math.Floor( iDamage * aDamageMult );
+    iTarget.Being    := Being[ iC ];
+    iTarget.Item     := Item[ iC ];
+    iTargets[ iIndex ] := iTarget;
+    if iTarget.Being <> nil then
+    begin
+      iBeings[ iBeingCount ] := iIndex;
+      Inc( iBeingCount );
+    end;
+  end;
+
+  FPresentation.Explosion( aDelay, aCoord, aData, Slice( iCells, iCount ) );
+
+  // What happens to each target is presented when the blast reaches it.
+  iHookDelay := FHookDelay;
+
+  // Farthest first, so that knockback clears the way for the beings behind.
+  for iIndex := 1 to iBeingCount - 1 do
+  begin
+    iSwap := iIndex;
+    while ( iSwap > 0 ) and ( iTargets[ iBeings[ iSwap - 1 ] ].Distance < iTargets[ iBeings[ iSwap ] ].Distance ) do
+    begin
+      iTemp                := iBeings[ iSwap ];
+      iBeings[ iSwap ]     := iBeings[ iSwap - 1 ];
+      iBeings[ iSwap - 1 ] := iTemp;
+      Dec( iSwap );
+    end;
+  end;
+
+  for iIndex := 0 to iBeingCount - 1 do
+  begin
+    iTarget := iTargets[ iBeings[ iIndex ] ];
+    iBeing  := iTarget.Being;
+    FHookDelay := iTarget.Delay;
+    if iBeing.Dead then Continue;
+    if ( efSelfSafe in aData.Flags ) and ( iBeing = FActiveBeing ) then Continue;
+    if efChain in aData.Flags then
+      Explosion( iTarget.Delay, iTarget.Coord, iChain, nil, NewDirection( 0 ), True );
+    iKnockback := aData.Knockback;
+    if ( efSelfKnockback in aData.Flags ) and ( iBeing = FActiveBeing ) then iKnockback := 2;
+    if iKnockback > 0 then
+    begin
+      if aCoord = iTarget.Coord
+        then iDir := aKnockback
+        else iDir.CreateSmooth( aCoord, iTarget.Coord );
+      iBeing.Knockback( iDir, iTarget.Damage / iKnockback, iTarget.Delay );
+    end;
+    if iBeing.Dead then Continue;
+    if iBeing.Flags[ BF_SPLASHIMMUNE ] and ( ( not aDirectHit ) or ( aCoord <> iTarget.Coord ) ) then Continue;
+    iDamage := iTarget.Damage;
+    if ( efSelfHalf in aData.Flags ) and ( iBeing = FActiveBeing ) then iDamage := iDamage div 2;
+    iBeing.ApplyDamage( iDamage, Target_Torso, aData.DamageType, iSource, iTarget.Delay );
+  end;
+
+  for iIndex := 0 to iCount - 1 do
+  begin
+    iTarget := iTargets[ iIndex ];
+    FHookDelay := iTarget.Delay;
+    DamageTile( iTarget.Coord, iTarget.Damage, aData.DamageType, iTarget.Delay );
+    // Only items lying here before the blast; drops from its kills survive.
+    if ( iTarget.Damage > 10 ) and ( iTarget.Item <> nil ) and ( not iTarget.Item.isFeature )
+      and ( Item[ iTarget.Coord ] = iTarget.Item ) then
+    begin
+      if efChain in aData.Flags then
+        Explosion( iTarget.Delay, iTarget.Coord, iChain, nil, NewDirection( 0 ), True );
+      DestroyItem( iTarget.Coord );
+    end;
+    // An earlier callback may have destroyed the item.
+    if iAreaHook and ( not aItem.Dead ) then
+      aItem.CallHook( Hook_OnAreaDamage, [ LuaCoord( iTarget.Coord ), iTarget.Damage, iTarget.Distance ] );
+  end;
+
+  FHookDelay := iHookDelay;
+
+  if iKilledBy and ( not FPlayer.Dying ) then
+    FPlayer.SetKilledBy( iPrevKilledBy, iPrevMelee );
 end;
 
 procedure TLevel.Shotgun( aSource, aTarget : TCoord2D; aDamage : TDiceRoll; aDamageMul : Single; aDamageType : TDamageType; aItem : TItem; aDelay : DWord );
+type TShotgunTarget = record
+       Coord : TCoord2D;
+       Being : TBeing;
+     end;
 var iDiff,iC : TCoord2D;
     iTC      : TCoord2D;
     iDist    : Single;
@@ -1094,8 +1192,10 @@ var iDiff,iC : TCoord2D;
     iFalloff : Integer;
     iDir     : TDirection;
     iBeing   : TBeing;
-    iBeingUID  : TUID;
-    iProcessed : TProcessedUIDList;
+    iTargets : array of TShotgunTarget;
+    iCount   : Integer;
+    iIndex   : Integer;
+    iHookDelay : Integer;
 
     procedure SendShotgunBeam( aSrc : TCoord2D; aTgt : TCoord2D );
     var iSRay  : TVisionRay;
@@ -1127,50 +1227,57 @@ begin
   iC.y := Round((iDiff.y*iRange)/iDist);
   iC   += aSource;
 
-  iProcessed := TProcessedUIDList.Create;
-  try
-    for iTC in NewArea( iC, iSpread ) do
-      SendShotGunBeam( aSource, iTC );
+  for iTC in NewArea( iC, iSpread ) do
+    SendShotGunBeam( aSource, iTC );
 
-    // A wide spread can overlap the firing tile.
-    LightFlag[ aSource, lfDamage ] := False;
+  // A wide spread can overlap the firing tile.
+  LightFlag[ aSource, lfDamage ] := False;
 
-    for iTC in FArea do
-      if LightFlag[ iTC, lfDamage ] then
+  // Resolve the cells hit and the beings in them before any damage, so that
+  // knockback and kills cannot change who is hit. Destruction is deferred,
+  // so the recorded references stay valid and are checked through Dead.
+  SetLength( iTargets, 16 );
+  iCount := 0;
+  for iTC in FArea do
+    if LightFlag[ iTC, lfDamage ] then
+    begin
+      if iCount = Length( iTargets ) then
+        SetLength( iTargets, 2 * iCount );
+      iTargets[ iCount ].Coord := iTC;
+      iTargets[ iCount ].Being := Being[ iTC ];
+      Inc( iCount );
+    end;
+  ClearLightMapBits( [lfDamage] );
+
+  iHookDelay := FHookDelay;
+  FHookDelay := aDelay;
+  for iIndex := 0 to iCount - 1 do
+  begin
+    iTC  := iTargets[ iIndex ].Coord;
+    iDmg := Round( aDamage.Roll( FGameRNG ) * (1.0-0.01*iFalloff*Max(0,Distance( aSource, iTC )-1)) );
+    iDmg := Math.Floor( iDmg * aDamageMul );
+
+    if iDmg < 1 then iDmg := 1;
+
+    iBeing := iTargets[ iIndex ].Being;
+    if ( iBeing <> nil ) and ( not iBeing.Dead ) then
+    begin
+      if iDmg > 10 then FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, Red, '*' )
+        else if iDmg > 4 then FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, LightRed, '*' )
+          else FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, LightGray, '*' );
+      if iKnock > 0 then
       begin
-        iDmg := Round( aDamage.Roll( FGameRNG ) * (1.0-0.01*iFalloff*Max(0,Distance( aSource, iTC )-1)) );
-        iDmg := Math.Floor( iDmg * aDamageMul );
-
-        if iDmg < 1 then iDmg := 1;
-        
-        iBeing := Being[ iTC ];
-        if iBeing <> nil then
-        begin
-          iBeingUID := iBeing.UID;
-          if iProcessed.IndexOf( iBeingUID ) >= 0 then Continue;
-          iProcessed.Push( iBeingUID );
-          if iBeing.isVisible then
-          begin
-            if iDmg > 10 then FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, Red, '*' )
-              else if iDmg > 4 then FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, LightRed, '*' )
-                else FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, LightGray, '*' );
-          end;
-          if iKnock > 0 then
-          begin
-            iDir.CreateSmooth( aSource, iTC );
-            iBeing.Knockback( iDir, iDmg / iKnock );
-          end;
-          iBeing.ApplyDamage( iDmg, Target_Torso, aDamageType, aItem, aDelay );
-        end;
-
-        DamageTile( iTC, iDmg, aDamageType, False );
-        if isVisible( iTC ) and ( not isShotPassable( iTC ) ) then
-          FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, LightGray,'*' );
+        iDir.CreateSmooth( aSource, iTC );
+        iBeing.Knockback( iDir, iDmg / iKnock, aDelay );
       end;
-  finally
-    FreeAndNil( iProcessed );
-    ClearLightMapBits([lfDamage]);
+      iBeing.ApplyDamage( iDmg, Target_Torso, aDamageType, aItem, aDelay );
+    end;
+
+    DamageTile( iTC, iDmg, aDamageType, aDelay, False );
+    if not isShotPassable( iTC ) then
+      FPresentation.addMarkAnimation( 199, aDelay, iTC, iHSprite, LightGray,'*' );
   end;
+  FHookDelay := iHookDelay;
 end;
 
 
@@ -1201,7 +1308,7 @@ begin
   for iItem in iBeing.Inv do
     iItem.Flags[ IF_NODROP ] := True;
   if BeingVisible( aCoord, iBeing ) or BeingExplored( aCoord, iBeing ) then
-    FPresentation.addKillAnimation( 1000, 0, iBeing.UID, iBeing.Sprite, True );
+    FPresentation.addKillAnimation( 1000, 0, iBeing, KillAnimRaise );
   Exit( iBeing );
 end;
 
@@ -1258,7 +1365,11 @@ begin
   iCell := GetCell( aCoord );
   if (FData.Cells[ iCell ].bloodto <> '') and (LightFlag[ aCoord, LFBLOOD ] or (FData.Cells[ iCell ].BloodColor = 0))
     then Cell[ aCoord ] := FContext.Lua.Defines[ FData.Cells[ iCell ].bloodto ]
-    else LightFlag[ aCoord, LFBLOOD ] := True;
+    else
+    begin
+      LightFlag[ aCoord, LFBLOOD ] := True;
+      HoldCellChange( aCoord );
+    end;
 end;
 
 procedure TLevel.Blood( aPosition : TCoord2D; aFrom : TDirection; aAmount : LongInt; aSpray : Boolean; aDelay : Integer;
@@ -1298,80 +1409,7 @@ begin
       iParticleAmount, iDistanceScale, iSpreadScale );
   end
   else
-    BloodDecal( aPosition, aFrom, iAmount );
-end;
-
-function TLevel.GetBloodDecalSprite( aCoord, aOrigin : TCoord2D; aFloorSprite : DWord ) : DWord;
-var iCell : TCell;
-begin
-  if not isProperCoord( aCoord ) then Exit( 0 );
-  iCell := FData.Cells[ CellBottom[ aCoord ] ];
-  if CF_LIQUID    in iCell.Flags then Exit( 0 );
-  if CF_BLOCKMOVE in iCell.Flags then
-  begin
-    if aCoord.y >= aOrigin.y then Exit( 0 );
-    if not ( CF_BLOCKLOS in iCell.Flags ) then Exit( 0 ); // void check
-    aCoord.y := aCoord.y + 1;
-    if not isProperCoord( aCoord ) then Exit( 0 );
-    iCell := FData.Cells[ CellBottom[ aCoord ] ];
-    if ( CF_BLOCKMOVE in iCell.Flags ) then Exit( 0 );
-    Exit( FPresentation.EngineSprites.WallBloodDecals[1 + FPresentation.VisualRNG.RLongInt( 3 )] );
-  end;
-  if aFloorSprite <> 0 then Exit( aFloorSprite );
-  Exit( FPresentation.EngineSprites.BloodDecals[1 + FPresentation.VisualRNG.RLongInt( 3 )] );
-end;
-
-procedure TLevel.BloodDecal( aPosition : TCoord2D; aFrom : TDirection; aAmount : LongInt; aRange : Single );
-var iCount    : Integer;
-    iPosition : TVec2i;
-    iOffset   : TVec2f;
-    iDirOffset: TVec2f;
-    iTCoord   : TCoord2D;
-    iOrigin   : TCoord2D;
-    iRange    : Single;
-    iCanBleed : DWord;
-    iSprite   : DWord;
-
-  function RandomNorm : Single;
-  var iU1, iU2 : Single;
-  begin
-    repeat iU1 := FPresentation.VisualRNG.RFloat until iU1 <> 0.0;
-    iU2 := FPresentation.VisualRNG.RFloat;
-    RandomNorm := Sqrt( -2.0 * Ln( iU1 ) ) * Cos( 2.0 * Pi * iU2 );
-  end;
-
-  function RandGuassian( aRadius : Single ) : TVec2f;
-  begin
-    if aRadius = 0.0 then Exit( Vec2f( 0.0, 0.0 ) );
-    repeat
-      Result.X := RandomNorm * aRadius * 0.3;
-      Result.Y := RandomNorm * aRadius * 0.3;
-    until ( Result.X * Result.X + Result.Y * Result.Y ) < aRadius * aRadius;
-  end;
-
-begin
-  if ( not FPresentation.ShowsDecals ) or ( FPresentation.EngineSprites.BloodDecals[1] = 0 ) then Exit;
-  iRange := Clampf( aAmount / 3.0, 0.75, 2.5 ) * aRange;
-  iOrigin := aPosition;
-  // Direct wall stains approach the exposed face from the cell below.
-  if CF_BLOCKMOVE in FData.Cells[ CellBottom[ aPosition ] ].Flags then Inc( iOrigin.Y );
-  iCanBleed := GetBloodDecalSprite( aPosition, iOrigin );
-  iDirOffset.Init( aFrom.X * 0.5, aFrom.Y * 0.5 );
-  for iCount := 1 to aAmount do
-  begin
-    iOffset := RandGuassian( iRange );
-    iPosition.Init(
-      Math.Floor( ( aPosition.X + iOffset.X + iDirOffset.X ) * 32.0 ),
-      Math.Floor( ( aPosition.Y + iOffset.Y + iDirOffset.Y ) * 32.0 )
-    );
-    iTCoord := NewCoord2D( ( iPosition.X + 16 ) div 32, ( iPosition.Y + 16 ) div 32 );
-    if iTCoord = aPosition then
-      iSprite := iCanBleed
-    else
-      iSprite := GetBloodDecalSprite( iTCoord, iOrigin );
-    if iSprite <> 0 then
-      FDecals.Add( iPosition, iSprite );
-  end;
+    FPresentation.BloodDecal( aPosition, aFrom, iAmount, 1.0, aDelay );
 end;
 
 procedure TLevel.Kill( aBeing : TBeing );
@@ -1514,7 +1552,7 @@ begin
       NukeRun;
 
       FPlayer.NukeActivated := 0;
-      FPlayer.ApplyDamage( 6000, Target_Internal, Damage_Plasma, nil, 0 );
+      FPlayer.ApplyDamage( 6000, Target_Internal, Damage_Plasma, nil, NukeDuration div 2 );
 
       CallHook(Hook_OnNuked,[FIndex,FID]);
     end;
@@ -1523,9 +1561,9 @@ end;
 
 procedure TLevel.NukeRun;
 var iCount     : Integer;
+    iHookDelay : Integer;
     iExplosion : TExplosionData;
 begin
-  Initialize( iExplosion );
   iExplosion := Default( TExplosionData );
   iExplosion.Range      := 8;
   iExplosion.Delay      := 10;
@@ -1535,15 +1573,19 @@ begin
   iExplosion.Flags      := [ efAlwaysVisible ];
   for iCount := 1 to 10 do
   begin
-    Explosion( iCount*200, RandomCoord( [ EF_NOBLOCK ] ),iExplosion, nil, NewDirection(0) );
+    Explosion( iCount*200, RandomCoord( [ EF_NOBLOCK ] ),iExplosion, nil, NewDirection(0), True );
     if iCount mod 2 = 0 then
     begin
       FPresentation.Blink( LightRed, 50, (iCount-1) * 200 );
       FPresentation.Blink( White,    50, (iCount-1) * 200 + 50 );
     end;
   end;
-  FPresentation.Blink(White,2000,2000);
+  FPresentation.Blink( White, NukeDuration div 2, NukeDuration div 2 );
+  // What the blasts did not reach is flattened under the final flash.
+  iHookDelay := FHookDelay;
+  FHookDelay := NukeDuration div 2;
   FArea.ForAllCells( @NukeCell );
+  FHookDelay := iHookDelay;
 end;
 
 procedure TLevel.NukeCell(where: TCoord2D);
@@ -1558,6 +1600,7 @@ begin
   if FData.Cells[ GetCell(where) ].destroyto = '' then
   begin
     FMap.Style[where.x,where.y] := FlrStyle[where];
+    NoteChange;
     Cell[ where ] := Floor[where];
   end
   else
@@ -1566,7 +1609,7 @@ begin
   CellItem  := Item [ where ];
 
   if ( CellBeing <> nil ) and ( not CellBeing.isPlayer ) then
-    CellBeing.Kill( 15, True, nil, nil, 0, False );
+    CellBeing.Kill( 15, True, nil, nil, FHookDelay, False );
   if ( CellItem <> nil ) and ( not ( CellItem.Flags[ IF_NUKERESIST ] ) ) then
     DestroyItem( where );
 end;
@@ -1606,6 +1649,28 @@ begin
     FMap.Floor[aWhere.x, aWhere.y]  := aWhat;
     FMap.FStyle[aWhere.x, aWhere.y] := FMap.Style[aWhere.x, aWhere.y];
   end;
+  NoteChange;
+  HoldCellChange( aWhere );
+end;
+
+function TLevel.PlaceFluid( const aCoord : TCoord2D; aFluid : Byte ) : Boolean;
+var iCellID : Byte;
+begin
+  iCellID := GetCell( aCoord );
+  if CF_CRITICAL in FData.Cells[ iCellID ].Flags then Exit( False );
+  PutCell( aCoord, aFluid );
+  HitPoints[ aCoord ] := FData.Cells[ aFluid ].HP;
+  FFluidsDirty := True;
+  // Decals are never placed on liquid.
+  if CF_LIQUID in FData.Cells[ aFluid ].Flags then
+    FPresentation.ClearDecals( aCoord );
+  if CF_HAZARD in FData.Cells[ aFluid ].Flags then
+  begin
+    if not ( CF_LIQUID in FData.Cells[ iCellID ].Flags ) then
+      CallDestroyHook( aCoord, iCellID, Damage_None );
+    DestroyItem( aCoord );
+  end;
+  Exit( True );
 end;
 
 function TLevel.getBeing( const coord : TCoord2D ) : TBeing;
@@ -1743,7 +1808,7 @@ function TLevel.PushItem( aWho : TBeing; aWhat : TItem; aFrom, aTo : TCoord2D ) 
 var iItemOld : TItem;
 begin
   if ( aWho = nil ) or ( aWhat = nil ) or ( aWhat.Position <> aFrom ) then Exit( False );
-  FPresentation.addMoveAnimation( aWho.VisualTime( aWho.getMoveCost, AnimationSpeedPush ), 0, aWhat.UID, aFrom, aTo, aWhat.Sprite, False, False );
+  FPresentation.addMoveAnimation( aWho.VisualTime( aWho.getMoveCost, AnimationSpeedPush ), 0, aWhat, aFrom, aTo, False );
   iItemOld := Item[ aTo ];
   SetItem( aTo, aWhat );
   SetItem( aFrom, nil );
@@ -1912,8 +1977,6 @@ var iState            : TLuaGameStack;
     iTable            : TLuaTable;
     iSource           : TItem;
     iKilledBy         : AnsiString;
-    iPreviousKilledBy : AnsiString;
-    iPreviousMelee    : Boolean;
     iDelay            : Integer;
     iTableIndex       : Integer;
     iSourceIndex      : Integer;
@@ -1941,57 +2004,36 @@ begin
   end;
 
   iTable := iState.ToTable( iTableIndex );
-  Initialize( iData );
+  iData  := Default( TExplosionData );
   ReadExplosion( iLevel.Context.Lua, iTable, iData );
+  iKilledBy := iTable.GetString( 'killed_by', '' );
   iTable.Free;
 
   iSource := iState.ToObjectOrNil(iSourceIndex) as TItem;
-  iKilledBy := '';
-  if iState.IsString(iSourceIndex) and ( not iLevel.FPlayer.Dying ) then
-  begin
-    iKilledBy := iState.ToString(iSourceIndex);
-    if iKilledBy <> '' then
-    begin
-      iPreviousKilledBy := iLevel.FPlayer.KilledBy;
-      iPreviousMelee    := iLevel.FPlayer.KilledMelee;
-      iLevel.FPlayer.SetKilledBy( iKilledBy, False );
-    end;
-  end;
-  iLevel.Explosion( iDelay, iState.ToPosition(2), iData, iSource, NewDirection(0) );
-  if ( iKilledBy <> '' ) and ( not iLevel.FPlayer.Dying ) then
-    iLevel.FPlayer.SetKilledBy( iPreviousKilledBy, iPreviousMelee );
+  iLevel.Explosion( iLevel.HookDelay + iDelay, iState.ToPosition(2), iData, iSource, NewDirection(0), True, 1.0, iKilledBy );
   Result := 0;
 end;
 
-function lua_level_set_cell_and_hp( L : Plua_State ) : Integer; cdecl;
-var iState  : TLuaMapStack;
-    iLevel  : TLevel;
-    iCoord  : TCoord2D;
-    iCellID : Byte;
+// flood_tile( level, coord, fluid ) -> placed
+// Places fluid at coord with TLevel.PlaceFluid.
+function lua_level_flood_tile( L : Plua_State ) : Integer; cdecl;
+var iState : TLuaMapStack;
+    iLevel : TLevel;
 begin
   iState.Init( L );
   iLevel := iState.Map as TLevel;
-  if lua_isnumber( L, 2 ) then
-  begin
-    iCoord  := NewCoord2D( iState.ToInteger( 2 ), iState.ToInteger( 3 ) );
-    iCellID := iState.ToStorageID( 4, 'cells' );
-  end
-  else
-  begin
-    iCoord  := iState.ToPosition( 2 );
-    iCellID := iState.ToStorageID( 3, 'cells' );
-  end;
-  iLevel.PutCell( iCoord, iCellID );
-  iLevel.HitPoints[ iCoord ] := iLevel.FData.Cells[ iCellID ].HP;
-  Result := 0;
+  iState.Push( iLevel.PlaceFluid( iState.ToPosition( 2 ), iState.ToCell( 3 ) ) );
+  Exit( 1 );
 end;
 
-function lua_level_transmute_and_hp( L : Plua_State ) : Integer; cdecl;
+// transform_fluid( level, from_cells, fluid [, area ] ) -> count
+// As transform, but each cell of area in from_cells is placed with
+// TLevel.PlaceFluid; returns how many were placed.
+function lua_level_transform_fluid( L : Plua_State ) : Integer; cdecl;
 var iState  : TLuaMapStack;
     iLevel  : TLevel;
     iFrom   : TFlags;
-    iTo     : Byte;
-    iHP     : Byte;
+    iFluid  : Byte;
     iArea   : TArea;
     iCoord  : TCoord2D;
     iResult : Integer;
@@ -1999,29 +2041,161 @@ begin
   iState.Init( L );
   iLevel  := iState.Map as TLevel;
   iFrom   := iState.ToCellSet( 2 );
-  iTo     := iState.ToCell( 3 );
+  iFluid  := iState.ToCell( 3 );
   iArea   := iState.ToOptionalArea( 4 );
-  iHP     := iLevel.FData.Cells[ iTo ].HP;
+  iLevel.Area.Clamp( iArea );
   iResult := 0;
   for iCoord in iArea do
-    if iLevel.GetCell( iCoord ) in iFrom then
-    begin
+    if ( iLevel.GetCell( iCoord ) in iFrom ) and iLevel.PlaceFluid( iCoord, iFluid ) then
       Inc( iResult );
-      iLevel.PutCell( iCoord, iTo );
-      iLevel.HitPoints[ iCoord ] := iHP;
-    end;
   iState.Push( iResult );
   Exit( 1 );
 end;
 
-function lua_level_recalc_fluids(L: Plua_State): Integer; cdecl;
-var State : TLuaGameStack;
-    Level : TLevel;
+// Shared state of one flood_step or flood_front_step call: the fluid and the
+// cells flooded in this step.
+type TFloodStep = object
+  Level   : TLevel;
+  Fluid   : Byte;
+  Count   : Integer;
+  procedure Init( aLevel : TLevel; aFluid : Byte );
+  function Flooded( const aCoord : TCoord2D ) : Boolean;
+  function Flood( const aCoord : TCoord2D ) : Boolean;
+private
+  FWidth   : Integer;
+  FFlooded : array of Boolean;
+  function Index( const aCoord : TCoord2D ) : Integer;
+end;
+
+const FloodStepX : array[0..3] of Integer = ( -1, 1,  0, 0 );
+      FloodStepY : array[0..3] of Integer = (  0, 0, -1, 1 );
+
+procedure TFloodStep.Init( aLevel : TLevel; aFluid : Byte );
 begin
-  State.Init(L);
-  Level := State.ToObject(1) as TLevel;
-  Level.RecalcFluids;
-  Exit( 0 );
+  Level   := aLevel;
+  Fluid   := aFluid;
+  Count   := 0;
+  FWidth  := Level.Area.B.X - Level.Area.A.X + 1;
+  Initialize( FFlooded );
+  SetLength( FFlooded, FWidth * ( Level.Area.B.Y - Level.Area.A.Y + 1 ) );
+end;
+
+function TFloodStep.Index( const aCoord : TCoord2D ) : Integer;
+begin
+  Exit( ( aCoord.Y - Level.Area.A.Y ) * FWidth + ( aCoord.X - Level.Area.A.X ) );
+end;
+
+function TFloodStep.Flooded( const aCoord : TCoord2D ) : Boolean;
+begin
+  Exit( FFlooded[ Index( aCoord ) ] );
+end;
+
+// Floods aCoord with TLevel.PlaceFluid; returns False for a CF_CRITICAL
+// cell, which is left unchanged.
+function TFloodStep.Flood( const aCoord : TCoord2D ) : Boolean;
+begin
+  if not Level.PlaceFluid( aCoord, Fluid ) then Exit( False );
+  FFlooded[ Index( aCoord ) ] := True;
+  Inc( Count );
+  Exit( True );
+end;
+
+// flood_step( level, fluid, blocked_cells [, area ] ) -> count
+// One step of fluid spread. Each cell of area that is fluid when the row
+// order scan reaches it, and was not flooded in this step, floods its
+// orthogonal neighbours inside the map ( left, right, up, down ) that are
+// neither fluid nor in blocked_cells. Each is flooded with TLevel.PlaceFluid,
+// as level:flood_tile does; a CF_CRITICAL one stays as it is. area defaults
+// to the map. Returns the number of flooded cells.
+function lua_level_flood_step( L : Plua_State ) : Integer; cdecl;
+var iState   : TLuaMapStack;
+    iFlood   : TFloodStep;
+    iBlocked : TFlags;
+    iArea    : TArea;
+    iCoord   : TCoord2D;
+    iTarget  : TCoord2D;
+    iCellID  : Byte;
+    iStep    : Integer;
+begin
+  iState.Init( L );
+  iFlood.Init( iState.Map as TLevel, iState.ToCell( 2 ) );
+  iBlocked := iState.ToCellSet( 3 );
+  iArea    := iState.ToOptionalArea( 4 );
+  iFlood.Level.Area.Clamp( iArea );
+
+  for iCoord in iArea do
+    if ( iFlood.Level.GetCell( iCoord ) = iFlood.Fluid ) and not iFlood.Flooded( iCoord ) then
+      for iStep := 0 to 3 do
+      begin
+        iTarget := NewCoord2D( iCoord.X + FloodStepX[ iStep ], iCoord.Y + FloodStepY[ iStep ] );
+        if not iFlood.Level.isProperCoord( iTarget ) then Continue;
+        iCellID := iFlood.Level.GetCell( iTarget );
+        if ( iCellID <> iFlood.Fluid ) and not ( iCellID in iBlocked ) then
+          iFlood.Flood( iTarget );
+      end;
+
+  iState.Push( iFlood.Count );
+  Exit( 1 );
+end;
+
+// flood_front_step( level, fluid, blocked_cells, area [, dominant ] ) -> count
+// One step of a flood that spreads from the fluid cells of area marked with
+// LFFLOOD, which keep the mark once flooded. They are taken in row order, as
+// the scan reaches them; cells flooded in this step are not taken. Each looks
+// at its orthogonal neighbours ( left, right, up, down ):
+// - a neighbour outside area, flooded in this step, or in blocked_cells is
+//   left alone;
+// - a CF_LIQUID neighbour marked LFFLOOD is left alone if it is fluid or
+//   belongs to another flood that wins, and flooded if its nid is lower than
+//   fluid's or the flood is dominant;
+// - any other neighbour ( including unmarked liquid, even fluid itself ) is
+//   flooded, as in flood_step, and marked LFFLOOD; a CF_CRITICAL one stays as
+//   it is.
+// Returns the number of flooded cells.
+function lua_level_flood_front_step( L : Plua_State ) : Integer; cdecl;
+var iState    : TLuaMapStack;
+    iFlood    : TFloodStep;
+    iBlocked  : TFlags;
+    iArea     : TArea;
+    iCoord    : TCoord2D;
+    iDominant : Boolean;
+    iStep     : Integer;
+
+  // Floods aCoord if it can take the fluid.
+  procedure Spread( const aCoord : TCoord2D );
+  var iCellID : Byte;
+      iLiquid : Boolean;
+  begin
+    if not iArea.Contains( aCoord ) then Exit;
+    if iFlood.Flooded( aCoord ) then Exit;
+    iCellID := iFlood.Level.GetCell( aCoord );
+    if iCellID in iBlocked then Exit;
+    iLiquid := CF_LIQUID in iFlood.Level.FData.Cells[ iCellID ].Flags;
+    if iLiquid and iFlood.Level.LightFlag[ aCoord, LFFLOOD ] then
+    begin
+      if iCellID = iFlood.Fluid then Exit;
+      if ( not iDominant ) and ( iFlood.Fluid <= iCellID ) then Exit;
+    end;
+    if iFlood.Flood( aCoord ) then
+      iFlood.Level.LightFlag[ aCoord, LFFLOOD ] := True;
+  end;
+
+begin
+  iState.Init( L );
+  iFlood.Init( iState.Map as TLevel, iState.ToCell( 2 ) );
+  iBlocked  := iState.ToCellSet( 3 );
+  iArea     := iState.ToArea( 4 );
+  iDominant := iState.ToBoolean( 5, False );
+  iFlood.Level.Area.Clamp( iArea );
+
+  for iCoord in iArea do
+    if ( iFlood.Level.GetCell( iCoord ) = iFlood.Fluid ) and not iFlood.Flooded( iCoord )
+       and iFlood.Level.LightFlag[ iCoord, LFFLOOD ] then
+      for iStep := 0 to 3 do
+        Spread( NewCoord2D( iCoord.X + FloodStepX[ iStep ], iCoord.Y + FloodStepY[ iStep ] ) );
+
+  iState.Push( iFlood.Count );
+  Exit( 1 );
 end;
 
 function lua_level_animate_cell(L: Plua_State): Integer; cdecl;
@@ -2039,7 +2213,7 @@ begin
   if iLevel.isVisible( iCoord ) then
   begin
     iSprite := iLevel.GetSpriteTop( iCoord );
-    iLevel.Presentation.addCellAnimation( iSprite.Frametime * Abs( iValue ), 0, iCoord, iSprite, iValue );
+    iLevel.Presentation.addCellAnimation( iSprite.Frametime * Abs( iValue ), iLevel.HookDelay, iCoord, iSprite, iValue );
   end;
   Result := 0;
 end;
@@ -2056,7 +2230,7 @@ begin
   iItem  := State.ToObject(2) as TItem;
   iValue := State.ToInteger(3);
   if iLevel.isVisible( iItem.Position ) then
-    iLevel.Presentation.addItemAnimation( iItem.Sprite.Frametime * Abs( iValue ), 0, iItem.UID, iValue );
+    iLevel.Presentation.addItemAnimation( iItem.Sprite.Frametime * Abs( iValue ), iLevel.HookDelay, iItem, iValue );
   Result := 0;
 end;
 
@@ -2079,6 +2253,7 @@ begin
     iLevel.FMap.Floor[iCoord.X,iCoord.Y]  := iFloor;
     iLevel.FMap.FStyle[iCoord.X,iCoord.Y] := iFStyle;
   end;
+  iLevel.NoteChange;
   Result := 0;
 end;
 
@@ -2104,6 +2279,7 @@ begin
     iCoord := iState.ToCoord(2);
     iLevel.FMap.Style[iCoord.X,iCoord.Y] := iValue;
   end;
+  iLevel.NoteChange;
   Result := 0;
 end;
 
@@ -2168,6 +2344,7 @@ begin
     iCoord := iState.ToCoord(2);
     iLevel.FMap.Deco[iCoord.X,iCoord.Y] := iValue;
   end;
+  iLevel.NoteChange;
   Result := 0;
 end;
 
@@ -2198,7 +2375,7 @@ begin
   iRange := iState.ToFloat( 4, 1.0 );
   if not iLevel.isProperCoord( iCoord ) then Exit( 0 );
   iLevel.LightFlag[ iCoord, LFBLOOD ] := True;
-  iLevel.BloodDecal( iCoord, NewDirection( 0 ), iAmount, iRange );
+  iLevel.Presentation.BloodDecal( iCoord, NewDirection( 0 ), iAmount, iRange, iLevel.HookDelay );
   Result := 0;
 end;
 
@@ -2208,7 +2385,7 @@ var State : TLuaGameStack;
 begin
   State.Init(L);
   Level := State.ToObject(1) as TLevel;
-  Level.DamageTile( State.ToCoord(2), State.ToInteger(3), TDamageType( State.ToInteger(4,Byte(Damage_Bullet)) ) );
+  Level.DamageTile( State.ToCoord(2), State.ToInteger(3), TDamageType( State.ToInteger(4,Byte(Damage_Bullet)) ), Level.HookDelay );
   Exit( 0 );
 end;
 
@@ -2283,16 +2460,17 @@ begin
   Result := 1;
 end;
 
-const lua_level_lib : array[0..27] of luaL_Reg = (
+const lua_level_lib : array[0..28] of luaL_Reg = (
       ( name : 'drop_item';  func : @lua_level_drop_item),
       ( name : 'drop_being'; func : @lua_level_drop_being),
       ( name : 'respawn';    func : @lua_level_respawn),
       ( name : 'play_sound'; func : @lua_level_play_sound),
       ( name : 'nuke';       func : @lua_level_nuke),
       ( name : 'explosion';  func : @lua_level_explosion),
-      ( name : 'set_cell_and_hp'; func : @lua_level_set_cell_and_hp),
-      ( name : 'transmute_and_hp'; func : @lua_level_transmute_and_hp),
-      ( name : 'recalc_fluids';func : @lua_level_recalc_fluids),
+      ( name : 'flood_tile';   func : @lua_level_flood_tile),
+      ( name : 'transform_fluid'; func : @lua_level_transform_fluid),
+      ( name : 'flood_step';   func : @lua_level_flood_step),
+      ( name : 'flood_front_step'; func : @lua_level_flood_front_step),
       ( name : 'animate_cell'; func : @lua_level_animate_cell),
       ( name : 'animate_item'; func : @lua_level_animate_item),
       ( name : 'set_generator_style';func : @lua_level_set_generator_style),

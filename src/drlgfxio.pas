@@ -6,9 +6,9 @@ Copyright (c) 2002-2025 by Kornel Kisielewicz
 }
 unit drlgfxio;
 interface
-uses vglquadrenderer, vgltypes, vluaconfig, vioevent, viotypes, vimage,
-     vrltools, vutil, vtextures, vvector, vbitmapfont, vio, vparticleengine, vluamapnode, vlua, vdf,
-     drlio, drlspritemapbase, drlspritemap, drlanimation, drlminimap, dfdata, dfthing, dflevel, drlconfig, drlconfiguration, drlmodule;
+uses classes, vglquadrenderer, vgltypes, vluaconfig, vioevent, viotypes, vimage,
+     vrltools, vutil, vtextures, vvector, vbitmapfont, vio, vsdlio, vparticleengine, vluamapnode, vlua, vdf,
+     drlio, drlspritemapbase, drlspritemap, drlanimation, drlminimap, dfdata, dfthing, dfitem, dfbeing, dflevel, drlconfig, drlconfiguration, drlmodule, drlvisual;
 
 type
 
@@ -18,9 +18,13 @@ type
 // animation backend. Gameplay policy belongs outside this adapter.
 
  TDRLGFXIO = class( TDRLIO )
-    constructor Create( aSettings : TDRLConfiguration; aConfig : TDRLConfig ); reintroduce;
+    // Creates the SDL driver the constructor takes ownership of.
+    class function CreateDriver( aSettings : TDRLConfiguration ) : TSDLIODriver;
+    constructor Create( aDriver : TSDLIODriver; aSettings : TDRLConfiguration; aConfig : TDRLConfig ); reintroduce;
     procedure Reset; override;
-    procedure SetLevel( aLevel : TLuaMapNode ); override;
+    procedure VisualChanged; override;
+    procedure WritePresentationData( aStream : TStream ); override;
+    procedure ReadPresentationData( aStream : TStream ); override;
     procedure EnterLevel( aCoord : TCoord2D ); override;
     procedure Initialize( aCoreModule : TDRLModule ); override;
     procedure PrepareGraphics; override;
@@ -39,12 +43,14 @@ type
     procedure ClearAnimations; override;
     procedure Blink( aColor : Byte; aDuration : Word = 100; aDelay : DWord = 0); override;
     procedure addScreenShakeAnimation( aDuration : DWord; aDelay : DWord; aStrength : Single; aDirection : TDirection ); override;
-    procedure addMoveAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aFrom, aTo : TCoord2D; aSprite : TSprite; aBeing : Boolean; aWipeBump : Boolean; aFinishBeforeNext : Boolean = False ); override;
-    procedure addBumpAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aFrom, aTo : TCoord2D; aSprite : TSprite; aAmount : Single ); override;
-    procedure addScreenMoveAnimation( aDuration : DWord; aTo : TCoord2D ); override;
+    procedure addMoveAnimation( aDuration : DWord; aDelay : DWord; aThing : TThing; aFrom, aTo : TCoord2D; aWipeBump : Boolean; aFinishBeforeNext : Boolean = False ); override;
+    procedure addBumpAnimation( aDuration : DWord; aDelay : DWord; aBeing : TBeing; aFrom, aTo : TCoord2D; aAmount : Single ); override;
+    procedure addScreenMoveAnimation( aDuration : DWord; aTo : TCoord2D; aDelay : DWord = 0 ); override;
     procedure addCellAnimation( aDuration : DWord; aDelay : DWord; aCoord : TCoord2D; aSprite : TSprite; aValue : Integer ); override;
-    procedure addItemAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aValue : Integer ); override;
-    procedure addKillAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aSprite : TSprite; aReverse : Boolean = False ); override;
+    procedure addItemAnimation( aDuration : DWord; aDelay : DWord; aItem : TItem; aValue : Integer ); override;
+    procedure addKillAnimation( aDuration : DWord; aDelay : DWord; aBeing : TBeing; aKind : TKillAnimation = KillAnimDeath ); override;
+    procedure HideThing( aThing : TThing; aDelay : Integer ); override;
+    procedure LingerThing( aThing : TThing; aDelay : Integer ); override;
     procedure addMissileAnimation( aDuration : DWord; aDelay : DWord; aSource, aTarget : TCoord2D; aColor : Byte; aPic : Char; aDrawDelay : Word; aSprite : TSprite; aRay : Boolean = False; aTrailNID : Word = 0 ); override;
     procedure addMarkAnimation( aDuration : DWord; aDelay : DWord; aCoord : TCoord2D; aSprite : TSprite; aColor : Byte; aPic : Char ); override;
     procedure addFXAnimation( aDuration : DWord; aDelay : DWord; aCoord : TCoord2D; aSprite : TSprite ); override;
@@ -52,7 +58,9 @@ type
       aDirection : TDirection; aCount : Word; aDistanceScale, aSpreadScale : Single ); override;
     procedure addSoundAnimation( aDelay : DWord; aPosition : TCoord2D; aSoundID : DWord ); override;
     procedure PulseBlood( aValue : Single ); override;
-    function ShowsDecals : Boolean; override;
+    procedure BloodDecal( aPosition : TCoord2D; aFrom : TDirection; aAmount : LongInt; aRange : Single; aDelay : Integer ); override;
+    procedure ClearDecals( const aCoord : TCoord2D ); override;
+    procedure ClearLevel; override;
 
     procedure DeviceChanged;
     function DeviceCoordToConsoleCoord( aCoord : TIOPoint ) : TIOPoint; override;
@@ -86,12 +94,14 @@ type
     procedure QueueRumble( aDelay : DWord; aLow, aHigh : Word; aDuration : DWord ); override;
     procedure DrawHUD; override;
     function ReadDefaultFont : TBitmapFont;
-    procedure ExplosionMark( aCoord : TCoord2D; aColor : Byte; aDuration : DWord; aDelay : DWord ); override;
-    function FullScreenCallback( aEvent : TIOEvent ) : Boolean;
-    procedure ResetVideoMode;
-    procedure RecalculateScaling( aInitialize : Boolean );
+    procedure ExplosionMark( aCoord : TCoord2D; const aData : TExplosionData; aDelay : DWord; aSeen : Boolean ); override;
+    procedure ExplosionEmitter( aWhere : TCoord2D; const aData : TExplosionData; aDelay : DWord ); override;
+    procedure DisplayChanged; override;
+    procedure RecalculateScaling;
     procedure CalculateConsoleParams;
     procedure SetMinimapScale( aScale : Byte );
+  private
+    procedure UpdateStickMenuNav( aValue : Integer );
   private
     FQuadSheet   : TGLQuadList;
     FTextSheet   : TGLQuadList;
@@ -111,11 +121,12 @@ type
     FCellY       : Integer;
     FFontSizeX   : Integer;
     FFontSizeY   : Integer;
-    FFullscreen  : Boolean;
 
     FGPLeft      : TVec2f;
     FGPRight     : TVec2f;
     FGPLeftDir   : TCoord2D;
+    FGPStickUp   : Boolean;
+    FGPStickDown : Boolean;
     FGPCamera    : Single;
     FGPDetected  : Boolean;
 
@@ -153,24 +164,23 @@ type
 
 implementation
 
-uses {$IFDEF WINDOWS}windows,{$ENDIF}
-     classes, sysutils, math,
-     vdebug, vlog, vmath, vgl3library, vuid, vvision, vrandom, vlualibrary, vluagamestack,
-     vglimage, vsdlio, vcolor, vglconsole, vioconsole,
+uses sysutils, math,
+     vdebug, vlog, vmath, vgl3library, vuid, vvision, vlualibrary, vluagamestack,
+     vglimage, vcolor, vglconsole, vioconsole,
      vtig, vtigstyle, vtigio,
-     dfitem, drlcontrollerbindings;
+     drlcontrollerbindings;
 
 
-procedure TDRLGFXIO.RecalculateScaling( aInitialize : Boolean );
+// Scales from the settings and the drawable; DisplayChanged applies them.
+procedure TDRLGFXIO.RecalculateScaling;
 var iWidth        : Integer;
     iHeight       : Integer;
-    iOldFontMult  : Integer;
-    iOldMiniScale : Integer;
+    iDisplay      : TIOPoint;
 begin
   iWidth      := FIODriver.GetSizeX;
   iHeight     := FIODriver.GetSizeY;
-  iOldFontMult  := FFontMult;
-  iOldMiniScale := FMiniScale;
+  // Automatic follows the display, so resizing the window keeps it.
+  iDisplay    := TSDLIODriver( FIODriver ).DisplaySize;
   FFontMult   := FUserConfig.GetInteger( 'font_multiplier' );
   FTileMult   := FUserConfig.GetInteger( 'tile_multi' );
   FMiniScale  := FUserConfig.GetInteger( 'minimap_multi' );
@@ -179,22 +189,25 @@ begin
   begin
     if FFontSizeX = 8 then
     begin
-      if (iWidth >= 1920) and (iHeight >= 1080)
+      if (iDisplay.X >= 1920) and (iDisplay.Y >= 1080)
         then FFontMult := 3
         else FFontMult := 2;
     end
     else
-      if (iWidth >= 1600) and (iHeight >= 900)
+      if (iDisplay.X >= 1600) and (iDisplay.Y >= 900)
         then FFontMult := 2
         else FFontMult := 1;
   end;
+  // A window too small for the console drops to the largest scale that fits.
+  FFontMult := TGLConsoleRenderer.FitScale( FFontMult, vutil.Point( FConsoleSizeX, FConsoleSizeY ),
+    vutil.Point( FFontSizeX, FFontSizeY ), vutil.Point( iWidth, iHeight - 2 * FVPadding ) );
   if FTileMult  = 0 then
-    if (iWidth >= 1050) and (iHeight >= 1050)
+    if (iDisplay.X >= 1050) and (iDisplay.Y >= 1050)
       then FTileMult := 3
       else FTileMult := 1;
   if FMiniScale = 0 then
   begin
-    FMiniScale := iWidth div 220;
+    FMiniScale := iDisplay.X div 220;
     FMiniScale := Max( 3, FMiniScale );
     FMiniScale := Min(10, FMiniScale );
   end
@@ -209,57 +222,23 @@ begin
   if FTileMult = 1 then FTileScale := 1.0;
   if FTileMult = 2 then FTileScale := 1.5;
   FScaledScreen.Init( Round( iWidth / FTileScale ), Round( iHeight / FTileScale ) );
-
-  if aInitialize then Exit;
-
-  if FMiniScale <> iOldMiniScale then
-    SetMinimapScale( FMiniScale );
-
-  FSpriteMap.Recalculate( FTileScale, FFontMult, FScaledScreen );
-  if Player <> nil then
-    FSpriteMap.NewShift := FSpriteMap.ShiftValue( Player.Position );
-
-  if FFontMult <> iOldFontMult then
-  begin
-    CalculateConsoleParams;
-    TGLConsoleRenderer( FConsole ).SetPositionScale( (FIODriver.GetSizeX - FConsoleSizeX*FFontSizeX*FFontMult) div 2, 0, FLineSpace, FFontMult );
-  end;
 end;
 
-constructor TDRLGFXIO.Create( aSettings : TDRLConfiguration; aConfig : TDRLConfig );
-var iSDLFlags   : TSDLIOFlags;
-    iMode       : TIODisplayMode;
-    iWidth      : Integer;
-    iHeight     : Integer;
+class function TDRLGFXIO.CreateDriver( aSettings : TDRLConfiguration ) : TSDLIODriver;
+var iSetup : TIOWindowSetup;
 begin
-  {$IFDEF WINDOWS}
-  if not GodMode then
-  begin
-    FreeConsole;
-  end
-  else
-  begin
-    Logger.AddSink( TConsoleLogSink.Create( LOGDEBUG, True ) );
-  end;
-  {$ENDIF}
-  FFullscreen := aSettings.GetBoolean( 'fullscreen' );
-  if ForceWindowed then FFullscreen := False;
-  iWidth      := aSettings.GetInteger( 'screen_width' );
-  iHeight     := aSettings.GetInteger( 'screen_height' );
+  ReleaseConsole( GodMode );
+  iSetup := TIO.WindowSetup( aSettings, DisplayLaunch );
+  // The launcher console; Initialize sets the module's.
+  iSetup.MinimumPixels := vutil.Point( 80 * 10, 25 * 19 );
+  Result := TSDLIODriver.CreateWindow( iSetup, False );
+end;
 
-  iSDLFlags := [ SDLIO_OpenGL ];
-  if FFullscreen then Include( iSDLFlags, SDLIO_Fullscreen );
-  FIODriver := TSDLIODriver.Create( iWidth, iHeight, 32, iSDLFlags );
+constructor TDRLGFXIO.Create( aDriver : TSDLIODriver; aSettings : TDRLConfiguration; aConfig : TDRLConfig );
+begin
+  FIODriver   := aDriver;
 
-  begin
-    Log('Display modes (%d)', [FIODriver.DisplayModes.Size] );
-    Log('-------');
-    for iMode in FIODriver.DisplayModes do
-      Log('%d x %d @%d', [ iMode.Width, iMode.Height, iMode.Refresh ] );
-    Log('-------');
-  end;
-
-  FTextures  := TTextureManager.Create( False );
+  FTextures  := TTextureManager.Create;
   TSDLIODriver( FIODriver ).ShowMouse( False );
 
   FMCursor   := TDRLMouseCursor.Create( FTextures );
@@ -269,12 +248,14 @@ begin
   FQuadRenderer := TGLQuadRenderer.Create;
 
   FAnimations := TAnimationManager.Create;
-  FSpriteMap  := TDRLSpriteMap.Create( Self, FTextures, FMCursor, FAnimations, Vec2i( iWidth, iHeight ) );
+  FSpriteMap  := TDRLSpriteMap.Create( Self, FTextures, FMCursor, FAnimations, Vec2i( FIODriver.GetSizeX, FIODriver.GetSizeY ) );
   FMinimap    := TMinimap.Create;
   inherited Create( aSettings, aConfig );
   FParticleEngine := TParticleEngine.Create( VisualRNG );
+  FParticleEngine.DecalCallback := @FSpriteMap.AddDecal;
   FSpriteMap.Glow := FSettings.Glow;
   TSDLIODriver( FIODriver ).MouseSupport := FSettings.Mouse;
+  BindWindowSettings( aSettings );
 end;
 
 procedure TDRLGFXIO.PrepareGraphics;
@@ -306,10 +287,8 @@ begin
   State.Init(L);
   iTexture := LuaGFXIO( L ).FTextures.Textures[ State.ToString(1) ];
   if iTexture = nil then State.Error( 'Texture not found: '+State.ToString(1) );
-  if State.IsBoolean( 2 ) and State.ToBoolean( 2 ) then iTexture.Blend := True;
-  if State.IsBoolean( 3 ) and State.ToBoolean( 3 ) then iTexture.is3D  := True;
   if iTexture.GLTexture = 0
-    then iTexture.Upload
+    then iTexture.Upload( State.IsBoolean( 2 ) and State.ToBoolean( 2 ), State.IsBoolean( 3 ) and State.ToBoolean( 3 ) )
     else Log( LOGWARN, 'Texture redefinition: '+State.ToString(1) );
   Result := 0;
 end;
@@ -329,7 +308,7 @@ var State     : TLuaGameStack;
     LoadTexture := iTextures.Textures[ State.ToString( aIndex ) ];
     if LoadTexture = nil then State.Error( 'register_sprite_sheet - texture not found : "'+State.ToString( aIndex )+'"!');
     if LoadTexture.GLTexture = 0 then
-      LoadTexture.Upload;
+      LoadTexture.Upload( False );
     if LoadTexture.Size.X * LoadTexture.Size.Y = 0 then State.Error( 'register_sprite_sheet - texture malformed : "'+State.ToString( aIndex )+'"!');
   end;
 
@@ -399,10 +378,9 @@ var iImage       : TImage;
 begin
   iImage := LoadImage( 'font.dat' );
   iImage.SubstituteColor( ColorBlack, ColorZero );
-  iFontTexture := FTextures.AddImage( 'default_font', iImage, False );
-  FTextures[ iFontTexture ].Image.SubstituteColor( ColorBlack, ColorZero );
-  FTextures[ iFontTexture ].Upload;
-  Exit( TBitmapFont.CreateFromGrid( iFontTexture, 32, 256-32, 32 ) );
+  iFontTexture := FTextures.AddImage( 'default_font', iImage );
+  FTextures[ iFontTexture ].Upload( False );
+  Exit( TBitmapFont.CreateFromGrid( FTextures[ iFontTexture ], 32, 256-32, 32 ) );
 end;
 
 procedure TDRLGFXIO.Initialize( aCoreModule : TDRLModule );
@@ -444,13 +422,15 @@ begin
     FreeAndNil( iStream );
     FreeAndNil( iCoreData );
   end;
-  iFontTexture := FTextures.AddImage( iFontName, iImage, False );
-  FTextures[ iFontTexture ].Image.SubstituteColor( ColorBlack, ColorZero );
-  FTextures[ iFontTexture ].Upload;
+  iImage.SubstituteColor( ColorBlack, ColorZero );
+  iFontTexture := FTextures.AddImage( iFontName, iImage );
+  FTextures[ iFontTexture ].Upload( False );
 
-  iFont := TBitmapFont.CreateFromGrid( iFontTexture, 32, 256-32, 32 );
+  iFont := TBitmapFont.CreateFromGrid( FTextures[ iFontTexture ], 32, 256-32, 32 );
 
-  RecalculateScaling( True );
+  TSDLIODriver( FIODriver ).SetMinimumPixels( vutil.Point( FConsoleSizeX * FFontSizeX,
+    FConsoleSizeY * FFontSizeY + 2 * FVPadding ) );
+  RecalculateScaling;
 
   CalculateConsoleParams;
   iRenderer := TGLConsoleRenderer.Create( FIODriver, iFont, FConsoleSizeX, FConsoleSizeY, FLineSpace, [VIO_CON_CURSOR, VIO_CON_BGCOLOR, VIO_CON_EXTCOLOR ] );
@@ -469,29 +449,15 @@ begin
 end;
 
 procedure TDRLGFXIO.DoReconfigure( aConfig : TLuaConfig );
-var iWidth   : Integer;
-    iHeight  : Integer;
-    iOpacity : Integer;
+var iOpacity : Integer;
 begin
   FadeReset;
   FSpriteMap.Glow := FSettings.Glow;
-  iWidth  := FUserConfig.GetInteger('screen_width');
-  iHeight := FUserConfig.GetInteger('screen_height');
   iOpacity:= FUserConfig.GetInteger( 'minimap_opacity' );
   FMinimap.SetOpacity( iOpacity );
   UpdateMinimap;
 
-  if ( ( iWidth > 0 ) and ( iWidth <> FIODriver.GetSizeX ) ) or
-     ( ( iHeight > 0 ) and ( iHeight <> FIODriver.GetSizeY ) ) or
-     ( ( not ForceWindowed) and  ( FUserConfig.GetBoolean('fullscreen') <> FFullscreen ) ) then
-  begin
-    FFullscreen := FUserConfig.GetBoolean('fullscreen');
-    ResetVideoMode;
-  end
-  else
-    RecalculateScaling( False );
-  DeviceChanged;
-  TGLConsoleRenderer( FConsole ).HideCursor;
+  ApplyDisplaySettings;
   TSDLIODriver(FIODriver).GamePadSupport := Store.IsSteamDeck or FUserConfig.GetBoolean( 'enable_gamepad' );
   TSDLIODriver(FIODriver).MouseSupport := FSettings.Mouse;
   if not FSettings.Mouse then FMCursor.Active := False;
@@ -520,7 +486,7 @@ end;
 function TDRLGFXIO.AnimationsRunning : Boolean;
 begin
   if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit(False);
-  Exit( not FAnimations.Finished );
+  Exit( ( not FAnimations.Finished ) or PresentationBusy or FSpriteMap.DecalsPending );
 end;
 
 function TDRLGFXIO.AnimationsBlockingFinished : Boolean;
@@ -532,6 +498,9 @@ end;
 procedure TDRLGFXIO.ClearAnimations;
 begin
   FAnimations.Clear;
+  FSpriteMap.Offset := Vec2i( 0, 0 );
+  FSpriteMap.SynchronizeDecals;
+  inherited ClearAnimations;
 end;
 
 procedure TDRLGFXIO.Blink( aColor : Byte; aDuration : Word = 100; aDelay : DWord = 0);
@@ -544,59 +513,79 @@ procedure TDRLGFXIO.addScreenShakeAnimation( aDuration : DWord; aDelay : DWord; 
 begin
   if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
   if FSettings.ScreenShake then
-    if not TGFXScreenShakeAnimation.Update( aDuration, aDelay, aStrength, aDirection ) then
-      FAnimations.addAnimation( TGFXScreenShakeAnimation.Create( FSpriteMap, FVisualRNG, aDuration, aDelay, aStrength, aDirection ) );
+    FAnimations.addAnimation( TGFXScreenShakeAnimation.Create( FSpriteMap, FVisualRNG, aDuration, aDelay, aStrength, aDirection ) );
 end;
 
-procedure TDRLGFXIO.addMoveAnimation ( aDuration : DWord; aDelay : DWord; aUID : TUID; aFrom, aTo : TCoord2D; aSprite : TSprite; aBeing : Boolean; aWipeBump : Boolean; aFinishBeforeNext : Boolean );
+procedure TDRLGFXIO.addMoveAnimation ( aDuration : DWord; aDelay : DWord; aThing : TThing; aFrom, aTo : TCoord2D; aWipeBump : Boolean; aFinishBeforeNext : Boolean );
 var iCount : Integer;
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
+  if not CanAnimateLevel then Exit;
   iCount := 0;
   if aWipeBump then
     with FAnimations do
       if Animations.Size > 0 then
       repeat
-        if ( Animations[iCount].UID = aUID ) and ( Animations[iCount] is TGFXMoveAnimation )
+        if ( Animations[iCount].UID = aThing.UID ) and ( Animations[iCount] is TGFXMoveAnimation )
           and TGFXMoveAnimation( Animations[iCount] ).IsBump
           then Animations.Delete( iCount )
           else Inc( iCount );
       until iCount >= Animations.Size;
-  FAnimations.AddAnimation( TGFXMoveAnimation.Create( FSpriteMap, Level, aDuration, aDelay, aUID, aFrom, aTo, aSprite, aBeing, 0.0, aFinishBeforeNext ),
+  FAnimations.AddAnimation( TGFXMoveAnimation.Create( FSpriteMap, Level, FVisual, aDuration, aDelay, aThing, aFrom, aTo, 0.0, aFinishBeforeNext ),
     FSettings.AnimationBlending and ( not aWipeBump ) );
 end;
 
-procedure TDRLGFXIO.addBumpAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aFrom, aTo : TCoord2D; aSprite : TSprite; aAmount : Single );
+procedure TDRLGFXIO.addBumpAnimation( aDuration : DWord; aDelay : DWord; aBeing : TBeing; aFrom, aTo : TCoord2D; aAmount : Single );
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
-  FAnimations.AddAnimation( TGFXBumpAnimation.Create( FSpriteMap, Level, aDuration, aDelay, aUID,
-    aFrom, aTo, aSprite, True, aAmount, FSettings.AnimationBlending ), FSettings.AnimationBlending );
+  if not CanAnimateLevel then Exit;
+  FAnimations.AddAnimation( TGFXBumpAnimation.Create( FSpriteMap, Level, FVisual, aDuration, aDelay, aBeing,
+    aFrom, aTo, aAmount, FSettings.AnimationBlending ), FSettings.AnimationBlending );
 end;
 
-procedure TDRLGFXIO.addScreenMoveAnimation(aDuration: DWord; aTo: TCoord2D);
+procedure TDRLGFXIO.addScreenMoveAnimation( aDuration : DWord; aTo : TCoord2D; aDelay : DWord );
 begin
   if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
-  if not TGFXScreenMoveAnimation.Update( aDuration, aTo ) then
-    FAnimations.addAnimation( TGFXScreenMoveAnimation.Create( FSpriteMap, aDuration, aTo ) );
+  if not TGFXScreenMoveAnimation.Update( aDuration, aDelay, aTo ) then
+    FAnimations.addAnimation( TGFXScreenMoveAnimation.Create( FSpriteMap, aDuration, aDelay, aTo ) );
 end;
 
 procedure TDRLGFXIO.addCellAnimation( aDuration : DWord; aDelay : DWord; aCoord : TCoord2D; aSprite : TSprite; aValue : Integer );
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
-  FAnimations.addAnimation( TGFXCellAnimation.Create( FSpriteMap, Level, aDuration, aDelay, aCoord, aSprite, aValue ) );
+  if not CanAnimateLevel then Exit;
+  FAnimations.addAnimation( TGFXCellAnimation.Create( FSpriteMap, Level, FVisual, aDuration, aDelay, aCoord, aSprite, aValue ) );
 end;
 
-procedure TDRLGFXIO.addItemAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aValue : Integer );
+procedure TDRLGFXIO.addItemAnimation( aDuration : DWord; aDelay : DWord; aItem : TItem; aValue : Integer );
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
-  FAnimations.addAnimation( TGFXItemAnimation.Create( FSpriteMap, FLevel.Context.UIDs, aDuration, aDelay, aUID, aValue ) );
+  if not CanAnimateLevel then Exit;
+  FAnimations.AddAnimation( TGFXItemAnimation.Create( FSpriteMap, Level, FVisual, aDuration, aDelay, aItem, aValue ) );
 end;
 
-procedure TDRLGFXIO.addKillAnimation( aDuration : DWord; aDelay : DWord; aUID : TUID; aSprite : TSprite; aReverse : Boolean = False );
+procedure TDRLGFXIO.addKillAnimation( aDuration : DWord; aDelay : DWord; aBeing : TBeing; aKind : TKillAnimation = KillAnimDeath );
+var iCoord : TCoord2D;
+    iStart : DWord;
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
-  if SF_PAINANIM in aSprite.Flags then
-    FAnimations.addAnimation( TGFXKillAnimation.Create( FSpriteMap, Level, aDuration, aDelay, aUID, aReverse ) );
+  if not CanAnimateLevel then Exit;
+  if not ( SF_PAINANIM in aBeing.Sprite.Flags ) then Exit;
+  iCoord := aBeing.Position;
+  // Clips of the same being run in sequence, so the start may be later.
+  iStart := FAnimations.AddAnimation( TGFXKillAnimation.Create( FSpriteMap, Level, FVisual, aDuration, aDelay, aBeing, aKind ) );
+  // The remains appear as the death clip ends.
+  if aKind = KillAnimDeath then
+    FVisual.Hold( iCoord, iStart + aDuration );
+end;
+
+procedure TDRLGFXIO.HideThing( aThing : TThing; aDelay : Integer );
+begin
+  if not CanAnimateLevel then Exit;
+  FAnimations.AddAnimation( TGFXAppearAnimation.Create( FSpriteMap, Level, FVisual, aDelay, aThing ) );
+end;
+
+procedure TDRLGFXIO.LingerThing( aThing : TThing; aDelay : Integer );
+begin
+  if not CanAnimateLevel then Exit;
+  // A thing removed before it appeared is never shown.
+  if FSpriteMap.Appearing( aThing.UID ) then Exit;
+  FAnimations.AddAnimation( TGFXLingerAnimation.Create( FSpriteMap, Level, FVisual, aDelay, aThing ) );
 end;
 
 
@@ -604,23 +593,23 @@ procedure TDRLGFXIO.addMissileAnimation(aDuration: DWord; aDelay: DWord; aSource
   aTarget: TCoord2D; aColor: Byte; aPic: Char; aDrawDelay: Word;
   aSprite: TSprite; aRay: Boolean; aTrailNID : Word);
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
+  if not CanAnimateLevel then Exit;
   FAnimations.addAnimation(
-    TGFXMissileAnimation.Create( FSpriteMap, Level, aDuration, aDelay, aSource,
+    TGFXMissileAnimation.Create( FSpriteMap, Level, FVisual, aDuration, aDelay, aSource,
       aTarget, aDrawDelay, aSprite, aRay, aTrailNID ) );
 end;
 
 procedure TDRLGFXIO.addMarkAnimation(aDuration: DWord; aDelay: DWord;
   aCoord: TCoord2D; aSprite : TSprite; aColor: Byte; aPic: Char);
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
-  FAnimations.addAnimation( TGFXMarkAnimation.Create( FSpriteMap, aDuration, aDelay, aCoord, aSprite ) )
+  if not CanAnimateLevel then Exit;
+  FAnimations.addAnimation( TGFXMarkAnimation.Create( FSpriteMap, FVisual, aDuration, aDelay, aCoord, aSprite ) )
 end;
 
 procedure TDRLGFXIO.addFXAnimation(aDuration: DWord; aDelay: DWord;
   aCoord: TCoord2D; aSprite : TSprite);
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
+  if not CanAnimateLevel then Exit;
   FAnimations.addAnimation( TGFXFXAnimation.Create( FSpriteMap, aDuration, aDelay, aCoord, aSprite ) )
 end;
 
@@ -628,7 +617,7 @@ procedure TDRLGFXIO.addParticleBurstAnimation( aDelay : DWord; aEmitterID : Word
   aPosition : TCoord2D; aDirection : TDirection; aCount : Word;
   aDistanceScale, aSpreadScale : Single );
 begin
-  if not ( FRunStatus.State in [ DSPlaying, DSEnding ] ) then Exit;
+  if not CanAnimateLevel then Exit;
   if ( aEmitterID = 0 ) or ( aCount = 0 ) then Exit;
   FAnimations.AddAnimation( TGFXParticleBurstAnimation.Create(
     Level.Particles, aDelay, aEmitterID, aPosition, aDirection, aCount, aDistanceScale, aSpreadScale,
@@ -656,14 +645,57 @@ begin
     FBloodValueTarget := aValue;
 end;
 
-function TDRLGFXIO.ShowsDecals : Boolean;
+procedure TDRLGFXIO.BloodDecal( aPosition : TCoord2D; aFrom : TDirection; aAmount : LongInt; aRange : Single; aDelay : Integer );
 begin
-  Exit( True );
+  FSpriteMap.BloodDecal( aPosition, aFrom, aAmount, aRange, aDelay );
 end;
 
-procedure TDRLGFXIO.ExplosionMark( aCoord : TCoord2D; aColor : Byte; aDuration : DWord; aDelay : DWord );
+procedure TDRLGFXIO.ClearDecals( const aCoord : TCoord2D );
 begin
-  FAnimations.AddAnimation( TGFXExplodeMarkAnimation.Create( FSpriteMap, aDuration, aDelay, aCoord, aColor, FEngine.Explosion ) )
+  FSpriteMap.ClearDecals( aCoord );
+end;
+
+procedure TDRLGFXIO.ClearLevel;
+begin
+  FSpriteMap.DropDecals;
+end;
+
+procedure TDRLGFXIO.WritePresentationData( aStream : TStream );
+begin
+  // Saved as shown once every hold has ended.
+  FSpriteMap.SynchronizeDecals;
+  FSpriteMap.Decals.WriteToStream( aStream );
+end;
+
+procedure TDRLGFXIO.ReadPresentationData( aStream : TStream );
+begin
+  FSpriteMap.DropDecals;
+  if aStream.Size > 0 then FSpriteMap.Decals.ReadFromStream( aStream );
+end;
+
+procedure TDRLGFXIO.ExplosionMark( aCoord : TCoord2D; const aData : TExplosionData; aDelay : DWord; aSeen : Boolean );
+var iVisualMap : TDRLVisualMap;
+begin
+  if not CanAnimateLevel then Exit;
+  // Each mark is shown while its cell is presented as visible, so cells
+  // revealed by the blast itself show it once their walls are gone.
+  iVisualMap := FVisual;
+  if efAlwaysVisible in aData.Flags then iVisualMap := nil;
+  if aData.Sprite.SpriteID[0] <> 0
+    then FAnimations.AddAnimation( TGFXMarkAnimation.Create( FSpriteMap, iVisualMap,
+      aData.Sprite.Frametime * aData.Sprite.Frames - 1, aDelay, aCoord, aData.Sprite ) )
+    else FAnimations.AddAnimation( TGFXExplodeMarkAnimation.Create( FSpriteMap, iVisualMap,
+      3 * aData.Delay, aDelay, aCoord, aData.Color, FEngine.Explosion ) );
+end;
+
+procedure TDRLGFXIO.ExplosionEmitter( aWhere : TCoord2D; const aData : TExplosionData; aDelay : DWord );
+var iVisualMap : TDRLVisualMap;
+begin
+  if not CanAnimateLevel then Exit;
+  if aData.EmitterID = 0 then Exit;
+  iVisualMap := FVisual;
+  if efAlwaysVisible in aData.Flags then iVisualMap := nil;
+  FAnimations.AddAnimation( TGFXEmitterAnimation.Create( Level.Particles, iVisualMap, aDelay, aData.EmitterID, aWhere ) );
 end;
 
 procedure TDRLGFXIO.SetTarget( aTarget : TCoord2D; aColor : Byte; aRange : Byte );
@@ -872,9 +904,6 @@ end;
 procedure TDRLGFXIO.Configure( aConfig : TDRLConfig; aReload : Boolean );
 begin
   inherited Configure( aConfig, aReload );
-
-  FIODriver.RegisterInterrupt( IOKeyCode( VKEY_ENTER, [ VKMOD_ALT ] ), @FullScreenCallback );
-  FIODriver.RegisterInterrupt( IOKeyCode( VKEY_F12, [ VKMOD_CTRL ] ), @FullScreenCallback );
   DeviceChanged;
 end;
 
@@ -957,7 +986,10 @@ begin
   else
     FSpriteMap.Marker := NewCoord2D(-1,-1);
 
+  // Running screen shakes add their offsets to this.
+  FSpriteMap.Offset := Vec2i( 0, 0 );
   FAnimations.Update( aMSec );
+  UpdatePresentation( aMSec );
 
   iSizeY    := FIODriver.GetSizeY-2*FVPadding;
   iSizeX    := FIODriver.GetSizeX;
@@ -969,7 +1001,7 @@ begin
   glBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
   FProjection := GLCreateOrtho( 0, iSizeX, iSizeY, 0, -16384, 16384 );
 
-  iDrawLevel := ( FRunStatus <> nil ) and ( FLevel <> nil )
+  iDrawLevel := ( FRunStatus <> nil ) and ( FVisual <> nil )
     and ( ( FRunStatus.State in [ DSPlaying, DSEnding, DSFinished ] ) or ( FFadeDirection < 0 ) );
   if iDrawLevel then
   begin
@@ -978,7 +1010,7 @@ begin
     //if not UI.AnimationsRunning then FSpriteMap.NewShift := FSpriteMap.ShiftValue( Player.Position );
 
     FSpriteMap.Update( aMSec, FProjection, Player.Flags[ BF_DARKNESS ] );
-    Level.Particles.Update( aMSec * 0.001, FSpriteMap.Engine );
+    Level.Particles.Update( aMSec * 0.001, @FSpriteMap.ParticlePlacement );
     FParticleEngine.Render( FSpriteMap.Engine );
     FAnimations.Draw;
     glEnable( GL_DEPTH_TEST );
@@ -986,7 +1018,7 @@ begin
     glDisable( GL_DEPTH_TEST );
   end;
 
-  if FHudEnabled and ( FLevel <> nil ) then
+  if FHudEnabled and ( FVisual <> nil ) then
   begin
     FMinimap.Render( FQuadSheet );
 
@@ -1061,37 +1093,50 @@ begin
   if  FPostSheet <> nil             then FQuadRenderer.Render( FPostSheet );
 end;
 
-procedure TDRLGFXIO.ResetVideoMode;
-var iSDLFlags   : TSDLIOFlags;
-    iWidth      : Integer;
-    iHeight     : Integer;
+// The console keeps its size; only its scale and placement follow the drawable.
+procedure TDRLGFXIO.DisplayChanged;
 begin
-  iSDLFlags := [ SDLIO_OpenGL ];
-  iWidth    := FUserConfig.GetInteger('screen_width');
-  iHeight   := FUserConfig.GetInteger('screen_height');
-  if FFullscreen then Include( iSDLFlags, SDLIO_Fullscreen );
-  TSDLIODriver(FIODriver).ResetVideoMode( iWidth, iHeight, 32, iSDLFlags );
-  RecalculateScaling( True );
-  CalculateConsoleParams;
-  TGLConsoleRenderer( FConsole ).SetPositionScale( (FIODriver.GetSizeX - FConsoleSizeX*FFontSizeX*FFontMult) div 2, 0, FLineSpace, FFontMult );
-  TGLConsoleRenderer( FConsole ).HideCursor;
+  RecalculateScaling;
+  // No console between the launcher and Initialize.
+  if FConsole <> nil then
+  begin
+    CalculateConsoleParams;
+    TGLConsoleRenderer( FConsole ).SetPositionScale( (FIODriver.GetSizeX - FConsoleSizeX*FFontSizeX*FFontMult) div 2, 0, FLineSpace, FFontMult );
+    DeviceChanged;
+  end;
   SetMinimapScale(FMiniScale);
-  DeviceChanged;
   FSpriteMap.Recalculate( FTileScale, FFontMult, FScaledScreen );
   if Player <> nil then
     FSpriteMap.NewShift := FSpriteMap.ShiftValue( Player.Position );
 end;
 
-function TDRLGFXIO.FullScreenCallback ( aEvent : TIOEvent ) : Boolean;
-begin
-  FFullscreen := not TSDLIODriver(FIODriver).FullScreen;
-  ResetVideoMode;
-  Exit( True );
-end;
-
 procedure TDRLGFXIO.CalculateConsoleParams;
 begin
   FLineSpace := Max((FIODriver.GetSizeY - FConsoleSizeY*FFontSizeY*FFontMult - 2*FVPadding) div FConsoleSizeY div FFontMult,0);
+end;
+
+// Optionally presents the left stick's vertical axis as held UI up/down, so
+// menus get their usual press and repeat behavior. Outside menus, or while
+// targeting, the stick keeps its gameplay role and any held state is released.
+procedure TDRLGFXIO.UpdateStickMenuNav( aValue : Integer );
+const StickPress   = 16000;
+      StickRelease = 12000;
+var iUp   : Boolean;
+    iDown : Boolean;
+begin
+  iUp   := False;
+  iDown := False;
+  if FSettings.StickMenuNav and isModal and ( not FTargeting ) then
+  begin
+    iUp   := ( aValue < -StickPress ) or ( FGPStickUp   and ( aValue < -StickRelease ) );
+    iDown := ( aValue >  StickPress ) or ( FGPStickDown and ( aValue >  StickRelease ) );
+  end;
+  if iUp <> FGPStickUp then
+    VTIG_GetIOState.EventState.SetState( VTIG_IE_UP, iUp );
+  if iDown <> FGPStickDown then
+    VTIG_GetIOState.EventState.SetState( VTIG_IE_DOWN, iDown );
+  FGPStickUp   := iUp;
+  FGPStickDown := iDown;
 end;
 
 function TDRLGFXIO.OnEvent( const iEvent : TIOEvent ) : Boolean;
@@ -1114,6 +1159,8 @@ begin
 
     if iEvent.PadAxis.Axis in [ VPAD_AXIS_LEFT_X, VPAD_AXIS_LEFT_Y] then
       FGPLeftDir := AxisToDirection( FGPLeft );
+    if iEvent.PadAxis.Axis = VPAD_AXIS_LEFT_Y then
+      UpdateStickMenuNav( iEvent.PadAxis.Value );
   end;
 
   if ( iEvent.EType = VEVENT_PADDEVICE ) then
@@ -1121,6 +1168,7 @@ begin
     FGPRight.Init();
     FGPLeft.Init();
     FGPLeftDir.Create(0,0);
+    UpdateStickMenuNav( 0 );
   end;
 
   if ( iEvent.EType = VEVENT_PADDOWN ) then FGPDetected := True;
@@ -1141,13 +1189,6 @@ begin
               FSpriteMap.NewShift.Y - iEvent.MouseMove.RelPos.Y
             )
             , FSpriteMap.MinShift, FSpriteMap.MaxShift );
-
-          //SDL_WarpMouseInWindow( TSDLIODriver( FIODriver ).NativeWindow,
-          //  iEvent.MouseMove.Pos.X - iEvent.MouseMove.RelPos.X,
-          //  iEvent.MouseMove.Pos.Y - iEvent.MouseMove.RelPos.Y
-          //);
-          // Immediately remove the synthetic event
-          //while ( SDL_PeepEvents( @iDiscardEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0 ) do;
         end;
   end;
 
@@ -1230,10 +1271,9 @@ begin
   Result := inherited PushLayer( aLayer );
 end;
 
-procedure TDRLGFXIO.SetLevel( aLevel : TLuaMapNode );
+procedure TDRLGFXIO.VisualChanged;
 begin
-  inherited SetLevel( aLevel );
-  FSpriteMap.SetLevel( TLevel( aLevel ) );
+  FSpriteMap.SetVisual( FVisual );
 end;
 
 procedure TDRLGFXIO.EnterLevel( aCoord : TCoord2D );
@@ -1290,27 +1330,26 @@ begin
 end;
 
 procedure TDRLGFXIO.RenderUIBackground( aTexture : TTextureID; aZ : Integer = 0 );
-var iImage          : TImage;
-    iMin, iMax      : TGLVec2f;
-    iSize, iSz, iTC : TGLVec2f;
+var iTexture   : TTexture;
+    iMin, iMax : TGLVec2f;
+    iSize, iSz : TGLVec2f;
 begin
   if aTexture = 0 then Exit;
-  iImage := FTextures.Texture[ aTexture ].Image;
-  iTC.Init( iImage.RawX / iImage.SizeX, iImage.RawY / iImage.SizeY );
+  iTexture := FTextures.Texture[ aTexture ];
 
   iSize.Init( Driver.GetSizeX, Driver.GetSizeY );
   iMin.Init( 0,0 );
   iMax := iSize - GLVec2f( 1, 1 );
 
-  if (iImage.RawX / iImage.RawY) > (iSize.X / iSize.Y) then
+  if (iTexture.Size.X / iTexture.Size.Y) > (iSize.X / iSize.Y) then
   begin
-    iSz.X  := iImage.RawX * (FIODriver.GetSizeY / iImage.RawY);
+    iSz.X  := iTexture.Size.X * (FIODriver.GetSizeY / iTexture.Size.Y);
     iMin.X := ( FIODriver.GetSizeX - iSz.X ) / 2;
     iMax.X := iMin.X + iSz.X;
   end
   else
   begin
-    iSz.Y  := iImage.RawY * (FIODriver.GetSizeX / iImage.RawX);
+    iSz.Y  := iTexture.Size.Y * (FIODriver.GetSizeX / iTexture.Size.X);
     iMin.Y := ( FIODriver.GetSizeY - iSz.Y ) / 2;
     iMax.Y := iMin.Y + iSz.Y;
   end;
@@ -1318,8 +1357,8 @@ begin
   QuadSheet.PushTexturedQuad(
     GLVec2i(Floor(iMin.X), Floor(iMin.Y)),
     GLVec2i(Floor(iMax.X), Floor(iMax.Y)),
-    GLVec2f(0,0),iTC,
-    FTextures.Texture[ aTexture ].GLTexture,
+    GLVec2f(0,0), GLVec2f(1,1),
+    iTexture.GLTexture,
     aZ
   );
 end;
@@ -1328,7 +1367,7 @@ procedure TDRLGFXIO.RunLauncherLayer( aLayer : TIOLayer );
 var iRenderer : TGLConsoleRenderer;
     iTIGStyle : TTIGStyle;
 begin
-  RecalculateScaling( True );
+  RecalculateScaling;
   FConsoleSizeY := 25;
   FFontSizeY    := 19;
   FConsoleSizeX := 80;

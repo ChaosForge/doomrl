@@ -7,7 +7,7 @@ Copyright (c) 2002-2025 by Kornel Kisielewicz
 unit dfhof;
 interface
 uses classes, dom,
-     vlua, vapp, vnode, vxml, vxmldata, vstoreinterface,
+     vlua, vapp, vnode, vutil, vxml, vxmldata, vstoreinterface,
      dfdata, dfplayer;
 
 const MaxHofEntries = 500;
@@ -25,6 +25,9 @@ type THOF = class
   procedure Add( aPlayer : TPlayer; aDifficulty : Integer; aGameWon : Boolean;
     const aChallenge, aLevelAbbr : AnsiString );
   function RankCheck( aStore : TStoreInterface; out aResult : THOFRank ) : Boolean;
+  // Achievements the recorded progress has earned: the achievement of every
+  // recorded badge, and of every rank up to each recorded rank.
+  function GetEarnedAchievements : TAnsiStringArray;
   function GetPagedPlayerReport : TPagedReport;
   function GetPagedScoreReport : TPagedReport;
   procedure Save( aElapsedSeconds : DWord );
@@ -43,6 +46,9 @@ private
   FLua        : TLua;
   FScore      : TScoreFile;
   FPlayerInfo : TVXMLDataFile;
+  // Holds the last recorded result when it did not qualify for the score
+  // table, so the report can still show it; nil otherwise.
+  FUnranked   : TXMLDocument;
 
   procedure SetRank( const aRankName: Ansistring; aValue : Integer );
   // TODO : remove
@@ -68,13 +74,15 @@ private
 
   function GameResultBetter( const ResultOld, ResultNew : String ) : boolean;
   function GameResultAtLeast( const ResultAtLeast, ResultNew : String ) : boolean;
+  // Achievements of rank levels 1..aRankLevel of aRankArray.
+  function GetRankAchievements( const aRankArray : Ansistring; aRankLevel : Integer ) : TAnsiStringArray;
   procedure HandleAchievements( aStore : TStoreInterface; const aRankArray : Ansistring; aRankLevel : Integer );
 end;
 
 implementation
 
 uses math, sysutils, strutils, variants,
-     vluatable, vlualibrary, vluagamestack, vdebug, vtig, vutil, vrltools,
+     vluatable, vlualibrary, vluagamestack, vdebug, vtig, vrltools,
      drllua;
 
 // Old copies of player.wad and score.wad kept, at most one per day.
@@ -635,20 +643,7 @@ var iChals     : TIntHashMap;
     iPages     : array[0..99] of TStringGArray;
     iCount     : DWord;
     iAmount    : DWord;
-    iElement   : TScoreEntry;
-    iChal      : Ansistring;
-    iChalIdx   : DWord;
-    iDiff      : DWord;
-
-    iScore     : DWord;
-    iLevel     : DWord;
-    iDlev      : AnsiString;
-    iString    : AnsiString;
-    iName      : AnsiString;
-    iKill      : AnsiString;
-    iColor     : AnsiString;
     iHeader    : AnsiString;
-    iKlassChar : Char;
 
   procedure Push( aIndex : DWord; aString : AnsiString );
   begin
@@ -656,36 +651,46 @@ var iChals     : TIntHashMap;
     iPages[ aIndex ].Push( aString );
   end;
 
-begin
-  FillChar( iPages, Sizeof( iPages ), 0 );
-  iChals := TIntHashMap.Create;
-  if FLua.Defined(['chal','__counter']) then
-  begin
-    iCCount := FLua.Get(['chal','__counter']);
-    for iCount := 1 to iCCount do
-      iChals[ FLua.Get(['chal',iCount,'abbr']) ] := iCount;
-  end;
+  procedure AddEntry( aElement : TScoreEntry; aHighlight, aUnranked : Boolean );
+  var iChal      : Ansistring;
+      iChalIdx   : DWord;
+      iDiff      : DWord;
+      iScore     : DWord;
+      iLevel     : DWord;
+      iDlev      : AnsiString;
+      iString    : AnsiString;
+      iName      : AnsiString;
+      iKill      : AnsiString;
+      iColor     : AnsiString;
+      iKlassChar : Char;
 
-  iAmount := FScore.Entries;
-  for iCount := 1 to iAmount do
+    procedure PushLines( aIndex : DWord );
+    begin
+      // Page 0 is the only unfiltered page; the limit applies to it alone.
+      if aUnranked then
+        if aIndex = 0
+          then Push( aIndex, '{d  (not in top '+IntToStr( MaxHOFEntries )+')}' )
+          else Push( aIndex, '{d  (not in unfiltered top '+IntToStr( MaxHOFEntries )+')}' );
+      Push( aIndex, iString );
+    end;
+
   begin
-    iElement := FScore[ iCount ];
-    iDiff    := StrToInt( iElement.GetAttribute('difficulty') );
-    iChal    := iElement.GetAttribute('challenge');
+    iDiff    := StrToInt( aElement.GetAttribute('difficulty') );
+    iChal    := aElement.GetAttribute('challenge');
     iChalIDX := 0;
     if iChal <> '' then
     begin
       iChalIDX := iChals.Get( iChal, 0 );
-      if iChalIDX = 0 then Continue;
+      if iChalIDX = 0 then Exit;
     end;
 
-    iScore := math.Max( StrToInt( iElement.GetAttribute('score') ), 0 );
-    iLevel := StrToInt( iElement.GetAttribute('level') );
-    iDLev  := iElement.GetAttribute('depth');
-    iName  := iElement.GetAttribute('name');
-    iKill  := iElement.GetAttribute('killed');
+    iScore := math.Max( StrToInt( aElement.GetAttribute('score') ), 0 );
+    iLevel := StrToInt( aElement.GetAttribute('level') );
+    iDLev  := aElement.GetAttribute('depth');
+    iName  := aElement.GetAttribute('name');
+    iKill  := aElement.GetAttribute('killed');
 
-    if iCount = FScore.LastEntry then
+    if aHighlight then
       iColor := '{L'
     else
       iColor := '{!';
@@ -695,7 +700,7 @@ begin
     iString += Padded(iName,17) + ' ';
 
     iKlassChar := 'C';
-    if iElement.hasAttribute('klass') then iKlassChar := FLua.Get(['klasses',AnsiString(iElement.GetAttribute('klass')),'char']);
+    if aElement.hasAttribute('klass') then iKlassChar := FLua.Get(['klasses',AnsiString(aElement.GetAttribute('klass')),'char']);
 
     iString += iKlassChar + '{L'+Padded(IntToStr(iLevel),3)+'}';
     iString += Padded(iKill,34);
@@ -712,12 +717,28 @@ begin
 
     if iChalIDX = 0 then
     begin
-      Push( 0, iString );
+      PushLines( 0 );
       if iDiff <> 0 then
-        Push( iDiff, iString );
+        PushLines( iDiff );
     end
-    else Push( iChalIDX + 10, iString );
+    else PushLines( iChalIDX + 10 );
   end;
+
+begin
+  FillChar( iPages, Sizeof( iPages ), 0 );
+  iChals := TIntHashMap.Create;
+  if FLua.Defined(['chal','__counter']) then
+  begin
+    iCCount := FLua.Get(['chal','__counter']);
+    for iCount := 1 to iCCount do
+      iChals[ FLua.Get(['chal',iCount,'abbr']) ] := iCount;
+  end;
+
+  iAmount := FScore.Entries;
+  for iCount := 1 to iAmount do
+    AddEntry( FScore[ iCount ], iCount = FScore.LastEntry, False );
+  if FUnranked <> nil then
+    AddEntry( TScoreEntry( FUnranked.DocumentElement ), True, True );
 
   iHeader := '';
   Result := TPagedReport.Create( 'Hall of fame', True );
@@ -929,24 +950,29 @@ begin
 
   iDescription := FLua.ProtectedCall([TDRLLua( FLua ).CoreModuleID,'GetResultDescription'],[iGameResultID,true]);
 
+  FreeAndNil( FUnranked );
   FScore.Lock;
   try
     FScore.Load;
     iScoreEntry := FScore.Add( aPlayer.Score );
-    if iScoreEntry <> nil then
+    if iScoreEntry = nil then
     begin
-      iScoreEntry.SetAttribute('name', aPlayer.Name );
-      iScoreEntry.SetAttribute('level', IntToStr(aPlayer.ExpLevel) );
-      if aLevelAbbr <> ''
-        then iScoreEntry.SetAttribute('depth', aLevelAbbr )
-        else iScoreEntry.SetAttribute('depth', IntToStr(aPlayer.Level_Index) );
-      iScoreEntry.SetAttribute('klass', FLua.Get(['klasses',aPlayer.Klass,'id']) );
-      iScoreEntry.SetAttribute('killed', iDescription );
-      iScoreEntry.SetAttribute('difficulty', IntToStr(aDifficulty) );
-      if aChallenge <> '' then
-        iScoreEntry.SetAttribute('challenge', FLua.Get(['chal',aChallenge,'abbr']) );
-      FScore.Save;
+      FUnranked   := TXMLDocument.Create;
+      iScoreEntry := FUnranked.CreateElement('entry');
+      FUnranked.AppendChild( iScoreEntry );
+      iScoreEntry.SetAttribute('score', IntToStr(aPlayer.Score) );
     end;
+    iScoreEntry.SetAttribute('name', aPlayer.Name );
+    iScoreEntry.SetAttribute('level', IntToStr(aPlayer.ExpLevel) );
+    if aLevelAbbr <> ''
+      then iScoreEntry.SetAttribute('depth', aLevelAbbr )
+      else iScoreEntry.SetAttribute('depth', IntToStr(aPlayer.Level_Index) );
+    iScoreEntry.SetAttribute('klass', FLua.Get(['klasses',aPlayer.Klass,'id']) );
+    iScoreEntry.SetAttribute('killed', iDescription );
+    iScoreEntry.SetAttribute('difficulty', IntToStr(aDifficulty) );
+    if aChallenge <> '' then
+      iScoreEntry.SetAttribute('challenge', FLua.Get(['chal',aChallenge,'abbr']) );
+    if FUnranked = nil then FScore.Save;
   finally
     FScore.Unlock;
   end;
@@ -1005,6 +1031,7 @@ end;
 
 destructor THOF.Destroy;
 begin
+  FreeAndNil( FUnranked );
   FreeAndNil( FScore );
   FreeAndNil( FPlayerInfo );
   inherited Destroy;
@@ -1092,17 +1119,78 @@ begin
   Exit( True );
 end;
 
-procedure THOF.HandleAchievements( aStore : TStoreInterface; const aRankArray : Ansistring; aRankLevel : Integer );
-var i    : Integer;
-    iAch : AnsiString;
+function THOF.GetRankAchievements( const aRankArray : Ansistring; aRankLevel : Integer ) : TAnsiStringArray;
+var iCount : Integer;
+    iAch   : AnsiString;
+    i      : Integer;
 begin
+  // Player data may record a rank beyond the current table.
+  iCount := FLua.Get( ['ranks', aRankArray, '__counter'], 0 );
+  aRankLevel := Min( aRankLevel, iCount - 1 );
+  Result := nil;
+  SetLength( Result, Max( aRankLevel, 0 ) );
+  iCount := 0;
   for i := 1 to aRankLevel do
   begin
     iAch := FLua.Get( [ 'ranks', aRankArray, i+1, 'achievement' ], '' );
-    if iAch <> '' then
-        if aStore.SetAchievement( iAch ) then
-          Log( LOGINFO, iAch+' awarded!');
+    if iAch = '' then Continue;
+    Result[iCount] := iAch;
+    Inc( iCount );
   end;
+  SetLength( Result, iCount );
+end;
+
+procedure THOF.HandleAchievements( aStore : TStoreInterface; const aRankArray : Ansistring; aRankLevel : Integer );
+var iAch : AnsiString;
+begin
+  for iAch in GetRankAchievements( aRankArray, aRankLevel ) do
+    if aStore.SetAchievement( iAch ) then
+      Log( LOGINFO, iAch+' awarded!');
+end;
+
+function THOF.GetEarnedAchievements : TAnsiStringArray;
+var iCount   : Integer;
+    iBadges  : Integer;
+    iPair    : TLuaIndexVariant;
+    iAch     : AnsiString;
+    i        : Integer;
+
+  procedure Push( const aID : AnsiString );
+  begin
+    if iCount = Length( Result ) then
+      SetLength( Result, Max( 16, 2 * iCount ) );
+    Result[iCount] := aID;
+    Inc( iCount );
+  end;
+
+begin
+  Result := nil;
+  iCount := 0;
+
+  // Badge levels are independent; each badge is checked by its own record.
+  iBadges := FLua.Get( ['badges','__counter'], 0 );
+  for i := 1 to iBadges do
+    with FLua.GetTable( ['badges', i] ) do
+    try
+      iAch := GetString( 'achievement', '' );
+      if ( iAch <> '' ) and ( GetCounted( 'badges', 'badge', GetString( 'id' ) ) > 0 ) then
+        Push( iAch );
+    finally
+      Free;
+    end;
+
+  // A rank requires all lower ranks, so the recorded rank earns the
+  // achievements of every level up to it.
+  with FLua.GetTable( ['ranks'] ) do
+  try
+    for iPair in IndexVariants do
+      for iAch in GetRankAchievements( iPair.Value, GetRank( iPair.Value ) ) do
+        Push( iAch );
+  finally
+    Free;
+  end;
+
+  SetLength( Result, iCount );
 end;
 
 function LuaHOF( L : PLua_State ) : THOF; inline;

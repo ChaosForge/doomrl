@@ -34,6 +34,7 @@ TItem  = class( TThing )
     function    GetAltFireName : AnsiString;
     function    GetAltReloadName : AnsiString;
     function    GetFirstPerkDescription : AnsiString;
+    procedure   Discard; override;
     destructor  Destroy; override;
     function    eqSlot : TEqSlot;
     function    isStackable : Boolean;
@@ -115,7 +116,7 @@ procedure SwapItem(var a, b: TItem);
 
 implementation
 
-uses vluaentitynode, vutil, vdebug, vmath,
+uses vluaentitynode, vutil, vdebug,
      dfbeing, drllua, drlhooks;
 
 procedure SwapItem(var a, b: TItem);
@@ -416,7 +417,6 @@ end;
 
 function TItem.GetFirstPerkDescription : AnsiString;
 var iPerks : TPerkList;
-    i      : Integer;
 begin
   GetFirstPerkDescription := '';
   if FPerks <> nil then
@@ -516,6 +516,15 @@ begin
   if Flags[ IF_FEATURENAME ] then Exit( Format('There is a %s here.', [ iName ] ) );
   if Flags[ IF_PLURALNAME ]  then Exit( Format('There are %s lying here.', [ iName ] ) );
   Exit( Format('There is %s lying here.', [ iName ] ) );
+end;
+
+// An equipped item leaves its slot before its lifetime ends, so that every
+// OnUnequip runs on a live item. Destruction then detaches it unequipped.
+procedure TItem.Discard;
+begin
+  if ( Parent is TBeing ) and ( TBeing( Parent ).Inv <> nil ) then
+    TBeing( Parent ).Inv.ClearSlot( Self );
+  inherited Discard;
 end;
 
 destructor  TItem.Destroy;

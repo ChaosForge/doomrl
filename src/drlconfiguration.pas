@@ -8,6 +8,8 @@ unit drlconfiguration;
 interface
 uses vconfiguration, vbindings, drlcontrollerbindings;
 
+type TSoundPositioning = ( spSpatial, spStereo, spOff );
+
 type TDRLConfiguration = class( TConfigurationManager )
   constructor Create;
   destructor Destroy; override;
@@ -25,7 +27,7 @@ end;
 
 implementation
 
-uses SysUtils, drlkeybindings, drluibindings;
+uses SysUtils, vio, drlkeybindings, drluibindings;
 
 constructor TDRLConfiguration.Create;
 var iGroup : TConfigurationGroup;
@@ -73,14 +75,8 @@ begin
     ;
 
   iGroup := AddGroup( 'display' );
-  iGroup.AddInteger( 'display_mode', 0 );
-  iGroup.AddInteger( 'screen_width', 0 );
-  iGroup.AddInteger( 'screen_height', 0 );
-
-  iGroup.AddToggle( 'fullscreen', True )
-    .SetName('Fullscreen')
-    .SetDescription('Set to {!Disabled} to make the game launch in windowed mode.')
-    ;
+  // fullscreen, window_width, window_height; kept in step by the IO.
+  TIO.RegisterWindowSettings( iGroup );
 
   iGroup.AddInteger( 'font_multiplier', 0 )
     .SetRange(0,4)
@@ -150,6 +146,12 @@ begin
     .SetRange(0,100,5)
     .SetName('Music volume')
     .SetDescription('Control music volume. Set to {!0} to turn off music.')
+    ;
+  iGroup.AddInteger( 'sound_positioning', Ord(spSpatial) )
+    .SetRange( Ord(Low(TSoundPositioning)), Ord(High(TSoundPositioning)) )
+    .SetNames( ['Spatial', 'Stereo', 'Off'] )
+    .SetName('Sound positioning')
+    .SetDescription('Place map sounds around the player, pan them left or right, or play them without directional placement.')
     ;
   iGroup.AddToggle( 'menu_sound', True )
     .SetName('Menu sounds')
@@ -227,6 +229,10 @@ begin
   iGroup.AddToggle( 'enable_rumble', True )
     .SetName('Gamepad rumble')
     .SetDescription('Setting to {!Disabled} will turn off gamepad rumble effects.')
+    ;
+  iGroup.AddToggle( 'stick_menu_navigation', False )
+    .SetName('Stick menu navigation')
+    .SetDescription('Setting to {!Enabled} lets the left analog stick move up and down in menus.')
     ;
 
   iGroup := AddGroup( CONTROLLER_BINDINGS_GAMEPLAY_GROUP );

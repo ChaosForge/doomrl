@@ -57,7 +57,9 @@ TBeing = class(TThing,IPathQuery)
     function GetBonus( aHook : Byte; const aParams : array of Const ) : Integer; override;
     function GetBonusMul( aHook : Byte; const aParams : array of Const ) : Single; override;
     procedure BloodFloor;
-    procedure Knockback( aDir : TDirection; aStrength : Single );
+    // aDelay is the presentation delay of the push on the current action's
+    // timeline; the move and what it causes are shown from then.
+    procedure Knockback( aDir : TDirection; aStrength : Single; aDelay : Integer );
     destructor Destroy; override;
     function rollMeleeDamage( aWeapon : TItem = nil; aTarget : TBeing = nil ) : Integer;
     function getMoveCost : LongInt;
@@ -129,6 +131,7 @@ TBeing = class(TThing,IPathQuery)
     procedure LuaLoad( aTable : TLuaTable; aGameRNG : TRNG ); reintroduce;
     // private
     procedure PlayEquipSound( aItem : TItem );
+    procedure PlayMeleeSound( aWeapon : TItem );
     procedure AnnounceDeath;
     function FireRanged( aTarget : TCoord2D; aGun : TItem; aAlt : Boolean = False; aDelay : Integer = 0 ) : Boolean;
     function getAmmoItem( Weapon : TItem ) : TItem;
@@ -165,6 +168,7 @@ TBeing = class(TThing,IPathQuery)
     FKnockBacked   : Boolean;
     FDying         : Boolean;
 
+    FOverlayFrom   : QWord;
     FOverlayUntil  : QWord;
   public
     property Inv       : TInventory  read FInv       write FInv;
@@ -179,8 +183,8 @@ TBeing = class(TThing,IPathQuery)
     // depleted HP while the hooks decide.
     property Killed       : Boolean read FDying;
 
-    // Presentation time until which the pain sprite shows.
-    property OverlayUntil : QWord   read FOverlayUntil;
+    // Whether the pain sprite shows at presentation time aTime.
+    function InPain( aTime : QWord ) : Boolean;
   published
 
     property can_dual_wield       : Boolean read canDualWield;
@@ -214,7 +218,7 @@ implementation
 
 uses math,
      vlualibrary, vluaentitynode, vdebug, vluatools, vcolor, vvector,
-     dfplayer, dflevel, dfmap, drlhooks, drllua, drlgamedata;
+     dfplayer, dflevel, dfmap, drlhooks, drllua, drlgamedata, drlpresentation;
 
 
 function TBeing.getStrayChance( aDefender : TBeing; aWeapon : TItem ) : Byte;
@@ -352,7 +356,13 @@ begin
   FMeleeAttack  := False;
   FDying        := False;
 
+  FOverlayFrom  := 0;
   FOverlayUntil := 0;
+end;
+
+function TBeing.InPain( aTime : QWord ) : Boolean;
+begin
+  Exit( ( aTime >= FOverlayFrom ) and ( aTime < FOverlayUntil ) );
 end;
 
 procedure TBeing.LuaLoad( aTable : TLuaTable; aGameRNG : TRNG );
@@ -607,6 +617,21 @@ end;
 procedure TBeing.PlayEquipSound( aItem : TItem );
 begin
   aItem.PlaySound( TLevel( Parent ).Presentation.EquipSound, FPosition );
+end;
+
+// A melee weapon without a fire sound of its own falls back to this being's
+// melee sound, not to the generic (ranged) fire sound.
+procedure TBeing.PlayMeleeSound( aWeapon : TItem );
+var iPresentation : IDRLPresentation;
+    iSound        : Word;
+begin
+  iPresentation := TLevel( Parent ).Presentation;
+  iSound        := 0;
+  if aWeapon <> nil then
+    iSound := iPresentation.ResolveSoundID( [ aWeapon.ID+'.fire', aWeapon.SoundID+'.fire' ] );
+  if iSound <> 0
+    then iPresentation.PlaySound( iSound, FPosition )
+    else PlaySound( 'melee' );
 end;
 
 // The prototype's death_desc (or death_oov_desc when unseen) formats the name
@@ -1072,7 +1097,10 @@ begin
     aItem.PlaySound( 'pickup', FPosition );
     Inv.setSlot( iSlot, aItem );
   end;
-  if isUsable and (not isURanged) then
+  // Every lever sounds the same, so the sound never reveals its effect.
+  if isLever then
+    TLevel( Parent ).playSound( 'lever.use', FPosition )
+  else if isUsable and (not isURanged) then
     aItem.PlaySound( 'use', FPosition );
   if isEquip or isUsable then
     begin
@@ -1167,7 +1195,7 @@ begin
   iVisualTime := Ceil( VisualTime( iMoveCost, AnimationSpeedMove ) * aVisualMultiplier );
   if isPlayer then
     TLevel( Parent ).Presentation.addScreenMoveAnimation( iVisualTime, aTarget );
-  TLevel( Parent ).Presentation.addMoveAnimation( iVisualTime, 0, FUID, Position, aTarget, Sprite, True, isPlayer and ( aMoveCost = 0 ) );
+  TLevel( Parent ).Presentation.addMoveAnimation( iVisualTime, 0, Self, Position, aTarget, isPlayer and ( aMoveCost = 0 ) );
   Displace( aTarget );
   if aMoveCost = -1
     then Dec( FSpeedCount, iMoveCost )
@@ -1336,7 +1364,7 @@ begin
   if iLevel.AnimationVisible( FPosition, Self ) or iLevel.AnimationVisible( LastMove, Self ) then
   begin
     iVisualMult := ( 100.0 / FSpeed ) * ( iMoveCost / 1000.0 ) * aVisualMultiplier;
-    iLevel.Presentation.addMoveAnimation( Ceil( iVisualMult * 100 ), 0, FUID,Position,LastMove,Sprite, True, False );
+    iLevel.Presentation.addMoveAnimation( Ceil( iVisualMult * 100 ), 0, Self, Position, LastMove, False );
   end;
   Displace( FMovePos );
   if BF_WALKSOUND in FFlags then
@@ -1407,7 +1435,6 @@ var iLevel       : TLevel;
     iShotCost    : Integer;
     iShotsCost   : Integer;
     iFreeShot    : Boolean;
-    iResult      : Boolean;
     iSecond      : Boolean;
     iTargetBeing : TBeing;
 begin
@@ -1596,11 +1623,15 @@ var iItem      : TItem;
     iDir       : TDirection;
     iLevel     : TLevel;
     iMeleeKill : Boolean;
+    iHookDelay : Integer;
 begin
   if FDying or Dead then Exit;
   iLevel := TLevel(Parent);
+  iHookDelay := iLevel.HookDelay;
+  iLevel.HookDelay := aDelay;
   if not CallHookCheck( Hook_OnDieCheck, [ aOverkill ] ) then
   begin
+    iLevel.HookDelay := iHookDelay;
     HP := Max(1,HP);
     Exit;
   end;
@@ -1662,15 +1693,17 @@ begin
   end;
 
   if aOverkill then
-    playSound( 'gib', iLevel.Presentation.VisualRNG.RLongInt( 400 ) )
+    playSound( 'gib', aDelay + iLevel.Presentation.VisualRNG.RLongInt( 400 ) )
   else
-    playSound( 'die', iLevel.Presentation.VisualRNG.RLongInt( 400 ) );
+    playSound( 'die', aDelay + iLevel.Presentation.VisualRNG.RLongInt( 400 ) );
 
-  iLevel.Presentation.addKillAnimation( 400, aDelay, FUID, Sprite );
+  iLevel.Presentation.addKillAnimation( 400, aDelay, Self );
 
   if not (BF_NOEXP in FFlags) then iLevel.Player.AddExp(FExpValue);
 
+  // The removal is presented with the death, not when it was decided.
   iLevel.Kill( Self );
+  iLevel.HookDelay := iHookDelay;
 end;
 
 function TBeing.rollMeleeDamage( aWeapon : TItem = nil; aTarget : TBeing = nil ) : Integer;
@@ -1724,16 +1757,14 @@ begin
     iSlot := meleeWeaponSlot;
     if iSlot in [ efWeapon, efWeapon2 ] then
 	  iWeapon := Inv.Slot[ iSlot ];
-	if iWeapon <> nil
-      then iWeapon.PlaySound( 'fire', FPosition )
-      else PlaySound( 'melee' );
+    PlayMeleeSound( iWeapon );
 
     // Attack cost
     iAttackCost := getFireCost( False, True );
 
     if iLevel.AnimationVisible( Position, Self ) then
     begin
-      iLevel.Presentation.addBumpAnimation( VisualTime( iAttackCost, AnimationSpeedAttack ), 0, FUID, iPosition, aWhere, Sprite, 0.5 );
+      iLevel.Presentation.addBumpAnimation( VisualTime( iAttackCost, AnimationSpeedAttack ), 0, Self, iPosition, aWhere, 0.5 );
       // Melee FX animation - weapon sprite takes priority, fallback to attacker's melsprite
       if ( iWeapon <> nil ) and ( iWeapon.MelSprite.SpriteID[0] > 0 ) then
         iLevel.Presentation.addFXAnimation( VisualTime( iAttackCost, iWeapon.MelSprite.Frames * iWeapon.MelSprite.Frametime ), 0, aWhere, iWeapon.MelSprite )
@@ -1742,7 +1773,7 @@ begin
     end;
 
     if not ( BF_ILLUSION in FFlags ) then
-      Result := iLevel.DamageTile( aWhere, rollMeleeDamage( iWeapon ), Damage_Melee );
+      Result := iLevel.DamageTile( aWhere, rollMeleeDamage( iWeapon ), Damage_Melee, 0 );
     Dec( FSpeedCount, iAttackCost )
   end;
   if not Dead then
@@ -1793,14 +1824,9 @@ begin
     if ( aWeapon <> nil ) and ( not aWeapon.isMelee ) then aWeapon := nil;
   end;
   
-  // Play Sound
+  PlayMeleeSound( aWeapon );
   if aWeapon <> nil then
-  begin
-    aWeapon.PlaySound( 'fire', FPosition );
     iDamageType := aWeapon.DamageType;
-  end
-  else
-    PlaySound( 'melee' );
 
   // Attack cost
   iAttackCost := getFireCost( False, True );
@@ -1809,7 +1835,7 @@ begin
   begin
     // Bump animation only on first attack
     if not aSecond then
-      iLevel.Presentation.addBumpAnimation( VisualTime( iAttackCost, AnimationSpeedAttack ), 0, FUID, Position, aTarget.Position, Sprite, 0.5 );
+      iLevel.Presentation.addBumpAnimation( VisualTime( iAttackCost, AnimationSpeedAttack ), 0, Self, Position, aTarget.Position, 0.5 );
     // Melee FX animation - weapon sprite takes priority, fallback to attacker's melsprite
     if ( aWeapon <> nil ) and ( aWeapon.MelSprite.SpriteID[0] > 0 ) then
       iLevel.Presentation.addFXAnimation( VisualTime( iAttackCost, aWeapon.MelSprite.Frames * aWeapon.MelSprite.Frametime ) div Iif( aSecond, 2, 1 ), Iif( aSecond, VisualTime( iAttackCost, aWeapon.MelSprite.Frames * aWeapon.MelSprite.Frametime ) div 2, 0 ), aTarget.Position, aWeapon.MelSprite )
@@ -1943,6 +1969,8 @@ var iLevel         : TLevel;
     iForceOverkill : Boolean;
     iMeleeAttack   : Boolean;
     iOldDurability : LongInt;
+    iPainFrom      : QWord;
+    iPainUntil     : QWord;
 begin
   if ( aDamage < 0 ) or (BF_INV in FFlags) or Dying then Exit;
   // A source destroyed by an earlier callback no longer takes part.
@@ -2009,9 +2037,9 @@ begin
     if isPlayer then
     begin
       if ( aTarget = Target_Torso ) and ( aDamage > 4 ) then
-        PlaySound( 'pain' )
+        PlaySound( 'pain', aDelay )
     end
-    else PlaySound( 'hit' );
+    else PlaySound( 'hit', aDelay );
   end;
 
   iArmor := nil;
@@ -2119,7 +2147,12 @@ begin
     then Kill( Min( aDamage div 2, 15), (aDamage >= iOverKillValue) or iForceOverkill, iActive, aSource, aDelay, True )
     else begin
       CallHook( Hook_OnAttacked, [ iActive, aSource ] );
-      FOverlayUntil := Max( FOverlayUntil, iLevel.Presentation.PainUntil( aDelay ) );
+      // A window overlapping or touching the current one extends it.
+      iLevel.Presentation.PainWindow( aDelay, iPainFrom, iPainUntil );
+      if FOverlayUntil < iPainFrom
+        then FOverlayFrom := iPainFrom
+        else FOverlayFrom := Min( FOverlayFrom, iPainFrom );
+      FOverlayUntil := Max( FOverlayUntil, iPainUntil );
       // Survivors report HP damage after resolution, with no continuation.
       CallHook( Hook_OnDamageReceived, [ aDamage, aSource, iActive, Byte( aDamageType ) ] );
     end;
@@ -2192,9 +2225,9 @@ var iGameRNG    : TRNG;
     iSteps      : DWord;
     iDelay      : DWord;
     iSound      : DWord;
-    iDirectHit  : Boolean;
     iHit        : Boolean;
     iLevel      : TLevel;
+    iHookDelay  : Integer;
     iStart      : TCoord2D;
     iDamageMod  : Integer;
     iDamageMul  : Single;
@@ -2202,6 +2235,19 @@ var iGameRNG    : TRNG;
     iCover      : TLuaEntityNode;
     iCoverValue : Integer;
     iExplosion  : TExplosionData;
+    iWall       : TCoord2D;
+    iWallHit    : Boolean;
+    iWallDamage : Integer;
+    iDirectHit  : Boolean;
+
+  // Delay at which the missile reaches the current cell of its path, as its
+  // animation shows it. Rays and instant hits arrive when fired.
+  function ImpactDelay : Integer;
+  begin
+    if aItem.Flags[ IF_RAYGUN ] then Exit( aSequence );
+    Exit( aSequence + ( iSource - iMisslePath.Current ).LargerLength * iDelay );
+  end;
+
 begin
   if not TLevel( Parent ).IsActive then Exit( False );
   if aItem = nil then Exit( False );
@@ -2210,8 +2256,9 @@ begin
 
   iLevel     := TLevel(Parent);
   iGameRNG   := iLevel.GameRNG;
-  iDirectHit := False;
   iDodged    := False;
+  iWallHit   := False;
+  iDirectHit := False;
   iBeing := nil;
   if iLevel.isProperCoord( aTarget ) then
     iBeing := iLevel.Being[ aTarget ];
@@ -2303,9 +2350,15 @@ begin
       begin
         if iDodged then iLevel.Presentation.Msg('You dodge!');
 
+        iWall    := iCoord;
+        iWallHit := True;
         if aItem.Flags[ IF_DESTRUCTIVE ]
-          then iLevel.DamageTile( iCoord, iDamage * 2, aItem.DamageType )
-          else iLevel.DamageTile( iCoord, iDamage, aItem.DamageType );
+          then iWallDamage := iDamage * 2
+          else iWallDamage := iDamage;
+        // An explosive missile damages the wall after its explosion, so that
+        // the blast cannot pass through a hole the missile itself made.
+        if iRadius = 0 then
+          iLevel.DamageTile( iWall, iWallDamage, aItem.DamageType, ImpactDelay );
 
         if iLevel.isVisible( iCoord ) then
           iLevel.Presentation.Msg('Boom!');
@@ -2343,9 +2396,8 @@ begin
 
       if iIsHit then
       begin
-        if iLevel.Being[ iCoord ] is TPlayer
-          then iDirectHit := True
-          else if iDodged then iLevel.Presentation.Msg('You dodge!');
+        if iDodged and not ( iLevel.Being[ iCoord ] is TPlayer ) then
+          iLevel.Presentation.Msg('You dodge!');
         if iLevel.isVisible( iCoord ) then
             if iBeing.IsPlayer then
             begin
@@ -2360,15 +2412,18 @@ begin
           if ( not aItem.Flags[ IF_PIERCEHIT ] ) and ( aItem.Knockback > 0 ) then
           begin
             iDirection.CreateSmooth( Self.FPosition, iCoord );
-            iBeing.KnockBack( iDirection, iDamage / aItem.Knockback );
+            iBeing.KnockBack( iDirection, iDamage / aItem.Knockback, ImpactDelay );
           end;
           iRunDamage := True;
           if aItem.Hooks[ Hook_OnHitBeing ] then
           begin
-            iRunDamage    := aItem.CallHookCheck(Hook_OnHitBeing,[Self,iBeing]);
+            iHookDelay := iLevel.HookDelay;
+            iLevel.HookDelay := ImpactDelay;
+            iRunDamage := aItem.CallHookCheck(Hook_OnHitBeing,[Self,iBeing]);
+            iLevel.HookDelay := iHookDelay;
           end;
           if iRunDamage then
-            iBeing.ApplyDamage( iDamage, Target_Torso, aItem.DamageType, aItem, aSequence );
+            iBeing.ApplyDamage( iDamage, Target_Torso, aItem.DamageType, aItem, ImpactDelay );
         end;
 
         if aItem.Dead or Dead then
@@ -2379,8 +2434,9 @@ begin
 
         if not aItem.Flags[ IF_PIERCEHIT ] then
         begin
-          aTarget := iCoord;
-          iHit    := True;
+          aTarget    := iCoord;
+          iHit       := True;
+          iDirectHit := True;
           Break;
         end;
       end;
@@ -2413,7 +2469,15 @@ begin
 
   if ( not aItem.Flags[ IF_SERIESSOUND ] ) or ( aShotCount = 0 ) then
   begin
-    iSound  := iLevel.Presentation.ResolveSoundID([aItem.ID+'.fire',aItem.SoundID+'.fire','fire']);
+    // A thrown melee weapon has no throw sound unless one is defined; its fire
+    // sound is the swing. A natural weapon checks its owner before the weapon's
+    // shared sound_id, so per-being entries override the shared ones.
+    if aItem.isMelee then
+      iSound := iLevel.Presentation.ResolveSoundID([aItem.ID+'.throw',aItem.SoundID+'.throw','throw'])
+    else if aItem.IType = ITEMTYPE_NRANGED then
+      iSound := iLevel.Presentation.ResolveSoundID([aItem.ID+'.fire',FID+'.fire',aItem.SoundID+'.fire','fire'])
+    else
+      iSound := iLevel.Presentation.ResolveSoundID([aItem.ID+'.fire',aItem.SoundID+'.fire','fire']);
     if iSound <> 0 then
       iLevel.Presentation.addSoundAnimation( aSequence, iSource, iSound );
   end;
@@ -2422,20 +2486,15 @@ begin
 
   if not aItem.Flags[ IF_INSTANTHIT ] then
   begin
-    if aItem.Flags[ IF_RAYGUN ] then
-    begin
-      iDuration := iDelay;
-      iMarkSeq  := 0;
-    end
-    else
-    begin
-      iDuration := (iSource - iMisslePath.Current).LargerLength * iDelay;
-      iMarkSeq  := iDuration + aSequence;
-    end;
+    if aItem.Flags[ IF_RAYGUN ]
+      then iDuration := iDelay
+      else iDuration := (iSource - iMisslePath.Current).LargerLength * iDelay;
+    iMarkSeq := ImpactDelay;
     iLevel.Presentation.addMissileAnimation( iDuration, aSequence,iSource,iMisslePath.Current,iColor,aItem.MisASCII,iDelay,iSprite,aItem.Flags[ IF_RAYGUN ],aItem.MissTrail);
-    if iHit and iLevel.isVisible( iMisslePath.Current ) then
+    if iHit then
     begin
-      iLevel.Presentation.addSoundAnimation( iMarkSeq, iMisslePath.Current, iLevel.Presentation.ResolveSoundID([Iif( iIsHit, 'flesh_bullet_hit', 'concrete_bullet_hit' )]) );
+      if iLevel.isVisible( iMisslePath.Current ) then
+        iLevel.Presentation.addSoundAnimation( iMarkSeq, iMisslePath.Current, iLevel.Presentation.ResolveSoundID([Iif( iIsHit, 'flesh_bullet_hit', 'concrete_bullet_hit' )]) );
       iLevel.Presentation.addMarkAnimation(199, iMarkSeq, iMisslePath.Current, aItem.HitSprite, Iif( iIsHit, LightRed, LightGray ), '*' );
     end;
   end;
@@ -2456,13 +2515,21 @@ begin
 
     iExplosion            := aItem.Explosion;
     iExplosion.Range      := iRadius;
-    if iLevel.Presentation.ResolveSoundID( [ aItem.ID+'.explode' ] ) > 0
-      then iExplosion.SoundID := aItem.ID
-      else iExplosion.SoundID := Iif( aItem.SoundID <> '', aItem.SoundID, 'explode' );
+    if iLevel.Presentation.ResolveSoundID( [ aItem.ID+'.explode' ] ) > 0 then
+      iExplosion.SoundID := aItem.ID
+    else if ( aItem.IType = ITEMTYPE_NRANGED ) and ( iLevel.Presentation.ResolveSoundID( [ FID+'.explode' ] ) > 0 ) then
+      iExplosion.SoundID := FID
+    else
+      iExplosion.SoundID := Iif( aItem.SoundID <> '', aItem.SoundID, 'explode' );
     iExplosion.Damage     := iRoll;
     iExplosion.DamageType := aItem.DamageType;
-    iDirection.CreateSmooth( FPosition, iCoord );
-    iLevel.Explosion( iDelay*(iSteps+(aShotCount*2)), iCoord, iExplosion, aItem, iDirection, iDirectHit, iDamageMul );
+    // Stepped back from a wall, the blast pushes away from it, not into it.
+    if iWallHit
+      then iDirection.CreateSmooth( iWall, iCoord )
+      else iDirection.CreateSmooth( FPosition, iCoord );
+    iLevel.Explosion( ImpactDelay, iCoord, iExplosion, aItem, iDirection, iDirectHit, iDamageMul );
+    if iWallHit then
+      iLevel.DamageTile( iWall, iWallDamage, aItem.DamageType, ImpactDelay );
   end;
   if iDodged then TPlayer( iAimedBeing ).LastTurnDodge := True;
   Exit( not Dead );
@@ -2482,14 +2549,15 @@ begin
   if FBloodBoots > 0 then Dec( FBloodBoots );
   if FBloodBoots = 0 then Exit;
   iLevel.Blood( FPosition );
-  iLevel.BloodDecal( FPosition, NewDirection( 0 ), iLevel.Presentation.VisualRNG.RLongInt( 1, 2 ), 0.4 );
+  iLevel.Presentation.BloodDecal( FPosition, NewDirection( 0 ), iLevel.Presentation.VisualRNG.RLongInt( 1, 2 ), 0.4, 0 );
 end;
 
-procedure TBeing.Knockback( aDir : TDirection; aStrength : Single );
+procedure TBeing.Knockback( aDir : TDirection; aStrength : Single; aDelay : Integer );
 var iKnock     : TCoord2D;
     iLevel     : TLevel;
     iStrength  : Integer;
     iBlockFlag : Byte;
+    iHookDelay : Integer;
 begin
   if Dead                    then Exit;
   iLevel := TLevel(Parent);
@@ -2517,13 +2585,16 @@ begin
   if iLevel.isEmpty(iKnock,[EF_NOBEINGS,iBlockFlag]) then
   begin
     if isPlayer then
-      iLevel.Presentation.addScreenMoveAnimation(100, iKnock );
+      iLevel.Presentation.addScreenMoveAnimation( 100, iKnock, aDelay );
     if iLevel.AnimationVisible( FPosition, Self ) or iLevel.AnimationVisible( iKnock, Self ) then
-      iLevel.Presentation.addMoveAnimation( 100, 0, FUID, Position, iKnock, Sprite, True, True, True );
+      iLevel.Presentation.addMoveAnimation( 100, aDelay, Self, Position, iKnock, True, True );
     if isPlayer then
-      iLevel.Presentation.addScreenShakeAnimation( 400, 0, Clampf( iStrength * 1.0, 2.0, 10.0 ) );
+      iLevel.Presentation.addScreenShakeAnimation( 400, aDelay, Clampf( iStrength * 1.0, 2.0, 10.0 ) );
+    iHookDelay := iLevel.HookDelay;
+    iLevel.HookDelay := aDelay;
     Displace( iKnock );
     HandlePostDisplace;
+    iLevel.HookDelay := iHookDelay;
   end;
 end;
 
@@ -2740,7 +2811,7 @@ var State       : TLuaGameStack;
 begin
   State.Init(L);
   Being := State.ToObject(1) as TBeing;
-  Being.Kill( 15, State.ToBoolean( 2 ), nil, nil, 0, False );
+  Being.Kill( 15, State.ToBoolean( 2 ), nil, nil, TLevel( Being.Parent ).HookDelay, False );
   Result := 0;
 end;
 
@@ -2794,7 +2865,7 @@ begin
       end;
     end;
   end;
-  iBeing.ApplyDamage( iState.ToInteger( 2 ), TBodyTarget( iState.ToInteger( 3 ) ), TDamageType( iState.ToInteger( 4, Byte( Damage_Bullet ) ) ), iSource, 0 );
+  iBeing.ApplyDamage( iState.ToInteger( 2 ), TBodyTarget( iState.ToInteger( 3 ) ), TDamageType( iState.ToInteger( 4, Byte( Damage_Bullet ) ) ), iSource, TLevel( iBeing.Parent ).HookDelay );
   if ( iKilledBy <> '' ) and ( not iPlayer.Dying ) then
     iPlayer.SetKilledBy( iPreviousKilledBy, iPreviousMelee );
   Result := 0;
@@ -3212,17 +3283,23 @@ begin
 end;
 
 function lua_being_relocate(L: Plua_State): Integer; cdecl;
-var State  : TLuaGameStack;
-    Thing  : TThing;
-    Target : TCoord2D;
+var iState  : TLuaGameStack;
+    iThing  : TThing;
+    iTarget : TCoord2D;
+    iLevel  : TLevel;
 begin
-  State.Init(L);
-  Thing := State.ToObject(1) as TThing;
-  if State.IsNil(2) then Exit(0);
-  Target := State.ToCoord(2);
-  if Thing is TPlayer then
-    TLevel( Thing.Parent ).Presentation.addScreenMoveAnimation(Distance(Thing.Position,Target)*10,Target);
-  Thing.Displace(Target);
+  iState.Init( L );
+  iThing := iState.ToObject( 1 ) as TThing;
+  if iState.IsNil( 2 ) then Exit( 0 );
+  iTarget := iState.ToCoord( 2 );
+  iLevel  := TLevel( iThing.Parent );
+  if iThing is TPlayer then
+    iLevel.Presentation.addScreenMoveAnimation( Distance( iThing.Position, iTarget ) * 10, iTarget, iLevel.HookDelay );
+  // Under a hook delay a being stays at its cell until the delay, then jumps.
+  if ( iLevel.HookDelay > 0 ) and ( iThing is TBeing ) and
+    ( iLevel.AnimationVisible( iThing.Position, TBeing( iThing ) ) or iLevel.AnimationVisible( iTarget, TBeing( iThing ) ) ) then
+    iLevel.Presentation.addMoveAnimation( 1, iLevel.HookDelay, iThing, iThing.Position, iTarget, True, True );
+  iThing.Displace( iTarget );
   Result := 0;
 end;
 
@@ -3388,8 +3465,7 @@ begin
   iTargetUID := 0;
   if iTarget <> nil then iTargetUID := iTarget.UID;
   if not iState.IsTable( 3 ) then Exit( 0 );
-  FillChar( iSprite, SizeOf( iSprite), 0 );
-  Initialize( iSprite );
+  iSprite := Default( TSprite );
   iTable := iState.ToTable( 3 );
   try
     if ReadSprite( iTable, iSprite )
@@ -3413,7 +3489,23 @@ begin
   iAmount := iState.ToFloat( 3, 0.5 );
   with iBeing do
     if TLevel( iBeing.Parent ).AnimationVisible( Position, iBeing ) then
-      TLevel( iBeing.Parent ).Presentation.addBumpAnimation( VisualTime( iState.ToInteger( 4, 1000 ) ) , 0, UID, Position, iCoord, Sprite, iAmount );
+      TLevel( iBeing.Parent ).Presentation.addBumpAnimation( VisualTime( iState.ToInteger( 4, 1000 ) ) , 0, iBeing, Position, iCoord, iAmount );
+end;
+
+// Plays the current sprite's death frames, then shows the being again with
+// whatever sprite and cell changes were made after this call.
+function lua_being_animate_transition( L: Plua_State ): Integer; cdecl;
+var iState : TLuaGameStack;
+    iBeing : TBeing;
+    iLevel : TLevel;
+begin
+  iState.Init(L);
+  iBeing := iState.ToObject(1) as TBeing;
+  if iBeing = nil then Exit( 0 );
+  iLevel := TLevel( iBeing.Parent );
+  if iLevel.AnimationVisible( iBeing.Position, iBeing ) then
+    iLevel.Presentation.addKillAnimation( iState.ToInteger( 2, 400 ), iLevel.HookDelay, iBeing, KillAnimTransition );
+  Result := 0;
 end;
 
 function lua_being_send_missile( L: Plua_State ): Integer; cdecl;
@@ -3481,7 +3573,7 @@ begin
   Result := 1;
 end;
 
-const lua_being_lib : array[0..42] of luaL_Reg = (
+const lua_being_lib : array[0..43] of luaL_Reg = (
       ( name : 'kill';          func : @lua_being_kill),
       ( name : 'resurrect';     func : @lua_being_resurrect),
       ( name : 'apply_damage';  func : @lua_being_apply_damage),
@@ -3524,6 +3616,7 @@ const lua_being_lib : array[0..42] of luaL_Reg = (
       ( name : 'wipe_marker';  func : @lua_being_wipe_marker),
 
       ( name : 'animate_bump';  func : @lua_being_animate_bump),
+      ( name : 'animate_transition'; func : @lua_being_animate_transition),
       ( name : 'send_missile';  func : @lua_being_send_missile),
       ( name : 'get_last_position'; func : @lua_being_get_last_position),
       ( name : 'get_target';         func : @lua_being_get_target),

@@ -1,3 +1,10 @@
+CELLSET_WALLS     = 1
+CELLSET_FLOORS    = 2
+CELLSET_DOORS     = 4
+CELLSET_FLUIDS    = 5
+CELLSET_PASSABLE  = 6
+CELLSET_STRUCTURE = 7
+
 generator.styles = {}
 generator.cell_sets = {}
 generator.cell_lists = {}
@@ -6,17 +13,6 @@ function generator.cell_set( list )
 	local s = {}
 	for _,v in ipairs( list ) do
 		s[cells[v].nid] = true
-	end
-	return s
-end
-
-function generator.merge_cell_sets( list1, list2 )
-	local s = {}
-	for k,v in pairs( list1 ) do
-		s[k] = v
-	end
-	for k,v in pairs( list2 ) do
-		s[k] = v
 	end
 	return s
 end
@@ -99,11 +95,9 @@ function generator.scatter_cross_item(scatter_area,good,item_id,count)
 	end
 end
 
-function generator.transmute_style( from, to, fstyle, tstyle, ar )
-	local a    = ar or area.FULL
-	local from = cells[from].nid
-	for c in a() do 
-		if level.map[ c ] == from and level:get_raw_style( c ) == fstyle then
+function generator.transform_style( from, to, fstyle, tstyle, ar )
+	for c in level:coords( from, ar ) do
+		if level:get_raw_style( c ) == fstyle then
 			level.map[ c ] = to
 			if tstyle then
 				level:set_raw_style( c, tstyle )
@@ -112,15 +106,11 @@ function generator.transmute_style( from, to, fstyle, tstyle, ar )
 	end
 end
 
-function generator.transmute_to_object( from, object, ar, floor )
-	local a     = ar or area.FULL
-	local from  = cells[from].nid
+function generator.transform_to_object( from, object, ar, floor )
 	local floor = floor or generator.styles[ level.style ].floor
-	for c in a() do 
-		if level.map[ c ] == from then
-			level.map[ c ] = floor
-			level:drop_item_ext( object, c )
-		end
+	for c in level:coords( from, ar ) do
+		level.map[ c ] = floor
+		level:drop_item_ext( object, c )
 	end
 end
 
@@ -309,6 +299,7 @@ function generator.scatter_tiles( settings, amount )
 		tiles[ #tiles + 1 ] = generator.tile_new( level, block, pure_translation, true )
 	end
 
+	local inner_area = level:get_area():shrinked()
 	while amount > 0 and #tiles > 0 do
 		local index = math.random( #tiles )
 		local tile = tiles[ index ]
@@ -318,7 +309,7 @@ function generator.scatter_tiles( settings, amount )
 		local tile_size = tile:get_size_coord()
 		local placed = false
 		for i = 1, 100 do
-			local c = area.FULL_SHRINKED:random_coord()
+			local c = inner_area:random_coord()
 			if level:scan( area( c, c + tile_size - coord.UNIT ), floor_cell ) then
 				generator.place_dungen_tile( translation, tile, c )
 				amount = amount - 1
@@ -354,15 +345,12 @@ function generator.set_permanence( ar, val, tile )
 	if type(val) ~= "boolean" then val = true end
 	if tile then
 		tile = cells[ tile ].nid
-		for c in level:each( tile, ar ) do
+		for c in level:coords( tile, ar ) do
 			level:set_light_flag( c, LFPERMANENT, val )
 		end
 	else
-		for c in ar:coords() do
-			local id = level:get_cell( c )
-			if generator.cell_sets[ CELLSET_WALLS ][ id ] then
-				level:set_light_flag( c, LFPERMANENT, val )
-			end
+		for c in level:coords( generator.cell_lists[ CELLSET_WALLS ], ar ) do
+			level:set_light_flag( c, LFPERMANENT, val )
 		end
 	end
 end
@@ -370,7 +358,7 @@ end
 function generator.drunkard_walks( amount, steps, cell, ignore, break_on_edge, drunk_area )
 	core.log("generator.drunkard_walks("..amount..","..steps..","..cell.."...)")
 	if amount <= 0 then return end
-	drunk_area = drunk_area or area.FULL_SHRINKED
+	drunk_area = drunk_area or level:get_area():shrinked()
 	for i=1,amount do
 		generator.run_drunkard_walk( level, drunk_area, drunk_area:random_coord(), steps, cell, ignore, break_on_edge )
 	end
@@ -379,7 +367,7 @@ end
 function generator.contd_drunkard_walks( amount, steps, cell, edges1, edges2, ignore, break_on_edge, drunk_area )
 	core.log("generator.contd_drunkard_walks("..amount..","..steps..","..cell.."...)")
 	if amount <= 0 then return end
-	drunk_area = drunk_area or area.FULL_SHRINKED
+	drunk_area = drunk_area or level:get_area():shrinked()
 	local c
 	for i=1,amount do
 		repeat
@@ -393,7 +381,7 @@ end
 function generator.maze_dungeon( floor_cell, wall_cell, granularity, tries, minl, maxl, maze_area )
 	core.log("generator.maze_dungeon()")
 	if type(floor_cell) == "string" then floor_cell = cells[floor_cell].nid end
-	maze_area = maze_area or area.FULL
+	maze_area = maze_area or level:get_area()
 	local rx = math.floor( ( maze_area.b.x - maze_area.a.x ) / granularity )
 	local ry = math.floor( ( maze_area.b.y - maze_area.a.y ) / granularity )
 	local rl = math.floor( ( maxl - minl ) / granularity + 1 )
@@ -403,13 +391,8 @@ function generator.maze_dungeon( floor_cell, wall_cell, granularity, tries, minl
 			granularity * math.random( ry ) + maze_area.a.y
 		)
 		if level:get_cell( c ) == floor_cell and level:cross_around( c, floor_cell ) == 4 then
-			local step = coord( 0, 0 )
 			local length = minl + granularity * ( math.random( rl ) - 1 )
-			if math.random( 2 ) == 1 then
-				step.x = math.random(2)*2-3
-			else
-				step.y = math.random(2)*2-3
-			end
+			local step   = coord.CROSS[ math.random( 4 ) ]
 			while maze_area:contains( c + step ) and level:get_cell( c + step ) == floor_cell and length > 0 do
 				level:set_cell( c, wall_cell )
 				c = c + step
@@ -442,58 +425,42 @@ function generator.warehouse_fill( wall_cell, fill_area, boxsize, amount, specia
 	end
 end
 
-function generator.read_room_list()
-	core.log("generator.read_room_list()")
-	local room_list      = {}
-	local cell_meta      = generator.merge_cell_sets( generator.cell_sets[ CELLSET_WALLS ], generator.cell_sets[ CELLSET_DOORS ] )
-	local cell_meta_list = generator.merge_cell_lists( generator.cell_lists[ CELLSET_WALLS ], generator.cell_lists[ CELLSET_DOORS ] )
-	local room_begin = function(c)
-		if c.x == MAXX or c.y == MAXY then return false end
-		if c.x == 1 then return cell_meta[ level:get_cell( 2, c.y ) ] end
-		if c.y == 1 then return cell_meta[ level:get_cell( c.x, 2 ) ] end
-		local meta_count = level:cross_around( c, cell_meta_list )
-		if meta_count == 4 then return true end
-		if meta_count == 3
-			and cell_meta[ level:get_cell( c.x + 1, c.y ) ]
-			and cell_meta[ level:get_cell( c.x, c.y + 1 ) ]
-			then return true end
-		return false
-	end
-
-	for start in area.coords( area.FULL ) do
-		if room_begin( start ) then
-			local ec = coord.clone( start )
-			repeat
-				ec.x = ec.x + 1
-			until ec.x == MAXX or cell_meta[ level:get_cell( ec.x, start.y + 1 ) ]
-			repeat
-				ec.y = ec.y + 1
-			until ec.y == MAXY or cell_meta[ level:get_cell( start.x + 1, ec.y ) ]
-			local ar = area( start, ec )
-			if not level:find_coord( generator.cell_lists[ CELLSET_WALLS ], ar:shrinked() ) then
-				table.insert( room_list, ar )
-			end
+-- Rooms of floor_tile ( a cell or a list of cells ) in ar, as areas including
+-- their frame, in row order ( see read_rooms on the map for the rules ),
+-- shrinked by shrink if given. Frames smaller than min_room ( default 5x5 )
+-- are dropped. JH's generator.read_rooms, on the current level.
+function generator.read_rooms( ar, floor_tile, shrink, min_room )
+	local rooms = generator.read_room_frames( level, floor_tile, ar, min_room or coord( 5, 5 ) )
+	if shrink then
+		for i,room in ipairs( rooms ) do
+			rooms[i] = room:shrinked( shrink )
 		end
 	end
-	return room_list
+	return rooms
 end
 
 function generator.add_room( list, room )
 	local r = room:clone()
 	local rm = {}
 	rm.used  = false
-	rm.dims  = area.dim( r )
+	rm.dims  = r:dim()
 	rm.size  = rm.dims.x * rm.dims.y
 	rm.area  = r
 	table.insert( list, rm )
 end
 
+-- Room list of a tiled level: rooms framed by walls and doors ( floors and
+-- fluids are room cells ), including frames on the map edge. Frames enclosing
+-- walls ( corridor space around room blocks ) are dropped.
 function generator.create_room_list( list )
-	core.log("generator.add_rooms()")
-	local room_list = generator.read_room_list()
-	local list = list or {}
-	for _,room in ipairs( room_list ) do
-		generator.add_room( list, room )	
+	core.log("generator.create_room_list()")
+	local room_cells = generator.merge_cell_lists( generator.cell_lists[ CELLSET_FLOORS ], generator.cell_lists[ CELLSET_FLUIDS ] )
+	local walls      = generator.cell_lists[ CELLSET_WALLS ]
+	local list       = list or {}
+	for _,room in ipairs( generator.read_rooms( level:get_area():expanded( 1 ), room_cells, nil, coord( 0, 0 ) ) ) do
+		if not level:find_coord( walls, room:shrinked() ) then
+			generator.add_room( list, room )
+		end
 	end
 	return list
 end
@@ -515,16 +482,15 @@ function generator.get_room( room_list, min_size, max_x, max_y, max_area, class 
 	return table.random_pick( choice_list )
 end
 
-function generator.restore_walls( wall_cell, skip_cells )
-	core.log("generator.restore_walls("..wall_cell..")")
-	if skip_cells then
-		for c in area.edges( area.FULL ) do
-			if not skip_cells[ cells[level:get_cell( c )].id ] then
-				level:set_cell( c, wall_cell )
-			end
+-- Sets the edge cells of a ( default: the map ) to wall_tile, except cells
+-- whose nid is a key of skip. JH's generator.fill_edges, on the current
+-- level.
+function generator.fill_edges( wall_tile, a, skip )
+	local full = a or level:get_area()
+	for c in full:edges() do
+		if not skip or not skip[ level:get_cell( c ) ] then
+			level:set_cell( c, wall_tile )
 		end
-	else
-		level:fill_edges( wall_cell )
 	end
 end
 
@@ -595,6 +561,24 @@ function generator.reset()
 	level:fill_edges( generator.styles[ level.style ].wall )
 end
 
+-- God-mode level regeneration. Reruns generator.last, which each module's
+-- generator.run must record on success.
+function generator.regenerate( reveal )
+	core.log("generator.regenerate()")
+	if generator.last then
+		game.reset_level()
+		generator.run( generator.last )
+		if reveal then
+			level:reveal_structure()
+			level.flags[ LF_BEINGSVISIBLE ] = true
+			level.flags[ LF_ITEMSVISIBLE  ] = not level.flags[ LF_ITEMSVISIBLE  ]
+		end
+		game.post_regenerate()
+	else
+		core.log("generator.regenerate() > no last generator to run.")
+	end
+end
+
 function generator.place_player()
 	core.log("generator.place_player()")
 	local safe_zone = 3
@@ -641,14 +625,15 @@ function generator.generate_special_stairs( stairs_id, feelings )
 	return pos
 end
 
-
-function generator.generate_nutiled_level( settings )
-	core.log("generator.generate_nutiled_level()")
+-- Returns false if generation failed and the level should be regenerated.
+function generator.generate_tiled_level( settings )
+	core.log("generator.generate_tiled_level()")
 	local settings     = settings or {}
 	local wall_cell    = settings.wall_cell  or cells[generator.styles[ level.style ].wall].nid
 	local door_cell    = settings.door_cell  or cells[generator.styles[ level.style ].door].nid
 	local floor_cell   = settings.floor_cell or cells[generator.styles[ level.style ].floor].nid
 	wall_cell = cells[wall_cell].nid
+	door_cell = cells[door_cell].nid
 	level:fill( wall_cell )
 	local larea = area( 1, 1, MAXX, MAXY )
 	local result = { area = larea:shrinked(1) }
@@ -659,186 +644,116 @@ function generator.generate_nutiled_level( settings )
 		level:fill( wall_cell, result.area )
 	end
 	local corridor = settings.corridor or 2
-	local rbsp_settings = {
-		subdiv   = settings.subdiv or 5,
-		grid     = settings.grid or coord( 4,4 ),
-		gmin     = settings.gmin or coord( 2,2 ),
-		corridor = corridor,
-		room_min = settings.room_min or coord( 4, 4 ),
-	}
-	local rooms = generator.rbsp( level, result.area:expanded(1), rbsp_settings )
+	if corridor == 0 then
+		-- no corridors: split the whole area directly into rooms
+		core.log("generator.generate_tiled_level() - direct split" )
+		level:fill( wall_cell, result.area:expanded(1) )
+		level:fill( floor_cell, result.area )
+		generator.bsp( level, result.area:expanded(1), {
+			subdiv = settings.subdiv or 5,
+			grid   = settings.grid,
+			gmin   = settings.gmin,
+		} )
+	else
+		local rbsp_settings = {
+			subdiv     = settings.subdiv or 5,
+			grid       = settings.grid or coord( 4,4 ),
+			gmin       = settings.gmin or coord( 2,2 ),
+			corridor   = corridor,
+			room_min   = settings.room_min or coord( 4, 4 ),
+			-- rbsp gets the area expanded to the map edge; keep lines inside it as JH does
+			limit_area = result.area:shrinked( 1 ),
+		}
+		local rooms = generator.rbsp( level, result.area:expanded(1), rbsp_settings )
 
-	level:fill( floor_cell, result.area )
+		level:fill( floor_cell, result.area )
 
-	local rec_settings = settings.rec_settings or {
-		subdiv = 1,
-		return_all = true,
-		rec_single = 8,
-		rec_min = coord( 5, 5 )
-	}
-	for _,r in ipairs( rooms ) do
-		if r.a.y == 1 and r.b.y == MAXY then
-			local roll = math.random(3)
-			if roll == 2 then
-				r.a = coord( r.a.x, r.a.y + corridor + 1 )
-			elseif roll == 3 then
-				r.b = coord( r.b.x, r.b.y - corridor - 1 )
-			else
-				r.a = coord( r.a.x, r.a.y + corridor + 1 )
-				r.b = coord( r.b.x, r.b.y - corridor - 1 )
-			end
-		end
-	end
-
-	if settings.fluid and corridor > 1 then
-		core.log("generator.generate_nutiled_level() - processing fluid" )
-		for _,r in ipairs( rooms ) do
-			level:fill( wall_cell, r )
-		end
-		core.log("generator.generate_nutiled_level() - fluid placement" )
-		local fluid_cell = cells[settings.fluid].nid
-		for c in level:each( floor_cell, larea:shrinked( 2 ) ) do
-			if level:around( c, { floor_cell, fluid_cell } ) == 8 then
-				level:set_cell( c, fluid_cell )
-			end
-		end
-
-		if settings.bridge then
-			core.log("generator.generate_nutiled_level() - bridge placement" )
-			for c in level:each( fluid_cell, larea:shrinked( 2 ) ) do
-				if level:cross_around( c, fluid_cell ) == 2 and level:around( c, { floor_cell, settings.bridge } ) == 6 then
-					if math.random(10) == 1 then
-						level:set_cell( c, settings.bridge )
+		local rec_settings = settings.rec_settings or {
+			subdiv = 1,
+			return_all = true,
+			rec_single = 8,
+			rec_min = coord( 5, 5 )
+		}
+		-- untrimmed corridors only connect through the rooms bordering them
+		rec_settings.door_sides = settings.trim == false
+		if settings.trim ~= false then
+			for _,r in ipairs( rooms ) do
+				if r.a.y == 1 and r.b.y == MAXY then
+					local roll = math.random(3)
+					if roll == 2 then
+						r.a = coord( r.a.x, r.a.y + corridor + 1 )
+					elseif roll == 3 then
+						r.b = coord( r.b.x, r.b.y - corridor - 1 )
+					else
+						r.a = coord( r.a.x, r.a.y + corridor + 1 )
+						r.b = coord( r.b.x, r.b.y - corridor - 1 )
 					end
 				end
 			end
 		end
 
-		for _,r in ipairs( rooms ) do
-			level:fill( floor_cell, r )
-		end
-	end
+		if settings.fluid and corridor > 1 then
+			core.log("generator.generate_tiled_level() - processing fluid" )
+			for _,r in ipairs( rooms ) do
+				level:fill( wall_cell, r )
+			end
+			if settings.ring_clear then
+				generator.ring_clear( result.area, 25, coord( corridor, corridor ), false, nil, true )
+			end
+			core.log("generator.generate_tiled_level() - fluid placement" )
+			local fluid_cell = cells[settings.fluid].nid
+			generator.transform_around( level, { floor_cell }, fluid_cell, { floor_cell, fluid_cell }, 8, 8, larea:shrinked( 2 ) )
 
-	core.log("generator.generate_nutiled_level() - recursive split" )
-	local split_rooms
-	local rec_rooms
-	rec_rooms, split_rooms = generator.bsp_recursive( level, rooms, rec_settings )
-	for _,room in ipairs( rooms ) do
-		local nonwall = 0
-		for c in room:edges() do
-			if level:get_cell( c ) ~= wall_cell then
-				nonwall = nonwall + 1
+			if settings.bridge then
+				core.log("generator.generate_tiled_level() - bridge placement" )
+				for c in level:coords( fluid_cell, larea:shrinked( 2 ) ) do
+					if level:cross_around( c, fluid_cell ) == 2 and level:around( c, { floor_cell, settings.bridge } ) == 6 then
+						if math.random(10) == 1 then
+							level:set_cell( c, settings.bridge )
+						end
+					end
+				end
+			end
+
+			for _,r in ipairs( rooms ) do
+				level:fill( floor_cell, r )
 			end
 		end
-		if nonwall == 0 then
-			generator.place_doors( level, room, 2 )
-		end
-	end
+
+		core.log("generator.generate_tiled_level() - recursive split" )
+		local split_rooms
+		local rec_rooms
+		rec_rooms, split_rooms = generator.bsp_recursive( level, rooms, rec_settings )
+		if not rec_rooms then return false end
 
 --[[
-	rooms = {}
-	local small_rooms = {}
-	for _,r in ipairs( rec_rooms ) do
-		local d = r:dim()
-		if d.x < 7 or d.y < 7 then
-			table.insert( small_rooms, r )
-		else
-			table.insert( rooms, r )
-		end
-	end
---]]
-
---	if corridor > 1 then
---		generator.ring_clear( self, result.area, 25, coord( corridor, corridor ), false, nil, true )
---	end
-
-	generator.clear_dead_ends()
-	generator.remove_needless_doors()
-
-	generator.restore_walls( wall_cell )
-end
-
-function generator.generate_tiled_level( settings )
-	core.log("generator.generate_tiled_level()")
-	local settings     = settings or {}
-	local wall_cell    = settings.wall_cell  or cells[generator.styles[ level.style ].wall].nid
-	local door_cell    = settings.door_cell  or cells[generator.styles[ level.style ].door].nid
-	local floor_cell   = settings.floor_cell or cells[generator.styles[ level.style ].floor].nid
-
-	local plot = function( horiz, where )
-		generator.plot_line( level, where, horiz, wall_cell )
-		level:set_cell( where, door_cell )
-	end
-
-	local div_point = function( x, yrange, ymult, ymod )
-		return coord( x, math.random(yrange)*ymult+ymod )
-	end
-
-	local MAX2 = math.floor(MAXX / 2)
-	local MAX4 = math.floor(MAXX / 4)
-	local MAX8 = math.floor(MAXX / 8)
-
-	local nfirst = settings.subdiv      or 5
-	local ndoors = settings.extra_doors or 4
-	local pdoors = settings.add_doors   or 8
-
-	if math.random(3) == 1 then
-		plot( false, div_point( math.random(MAX4-8)*2+4,       8,2,2 ) )
-		plot( false, div_point( math.random(MAX4-8)*2+4+MAX4*2,8,2,2 ) )
-	else
-		plot( false, div_point( math.random(MAX4-12)*2+4,            8,2,2 ) )
-		plot( false, div_point( math.random(MAX4-4)*2 + MAX2 - MAX4, 8,2,2 ) )
-		plot( false, div_point( math.random(MAX4-12)*2+8+MAX4*2,     8,2,2 ) )
-	end
-	for i = 1,4 do
-		plot( true, div_point( math.random(MAX8-3)*2+(MAX4+1)*(i-1)+3,4,4,1 ) )
-	end
-
-	for i = 1,nfirst do
-		if math.random(3) == 3 then
-			plot( true, div_point( math.random(MAX2-2)*2+1, 8,2,1 ) )
-		else
-			plot( false, div_point( math.random(MAX2-2)*2+2, 6,2,2 ) )
-		end
-	end
-
-	local door_positions = {}
-	local priority_doors = {}
-	
-	for c in area.coords( area.FULL_SHRINKED ) do
-		if level:get_cell( c ) == wall_cell
-		and level:around( c, door_cell ) == 0 
-		and level:cross_around( c, wall_cell ) == 2
-		and level:cross_around( c, floor_cell ) == 2
-		then
-			local walls = level:around( c, wall_cell )
-			if walls > 4 then
-				if level:around( c, door_cell ) == 0 then
-					level:set_cell( c, door_cell )
-				end
-			elseif walls > 3 then
-				table.insert( priority_doors, c:clone() )
+		rooms = {}
+		local small_rooms = {}
+		for _,r in ipairs( rec_rooms ) do
+			local d = r:dim()
+			if d.x < 7 or d.y < 7 then
+				table.insert( small_rooms, r )
 			else
-				table.insert( door_positions, c:clone() )
+				table.insert( rooms, r )
 			end
 		end
-	end
+--]]
 
-	for i = 1,pdoors do
-		local pos = table.random_remove( priority_doors )
-		if pos and level:around( pos, door_cell ) == 0 then
-			level:set_cell( pos, door_cell )
+		if settings.ring_clear and corridor > 1 and not settings.fluid then
+			generator.ring_clear( result.area, 25, coord( corridor, corridor ), false, nil, true )
 		end
 	end
 
-	for i = 1,ndoors do
-		local pos = table.random_remove( door_positions )
-		if pos and level:around( pos, door_cell ) == 0 then
-			level:set_cell( pos, door_cell )
-		end
+	if settings.extra_doors then
+		generator.place_extra_doors( settings.extra_doors, wall_cell, floor_cell, door_cell )
 	end
 
-	generator.restore_walls( wall_cell )
+	generator.fill_edges( wall_cell )
+	if settings.dead_ends ~= false then
+		generator.fill_dead_ends()
+	end
+	generator.remove_needless_doors()
+	return true
 end
 
 function generator.generate_archi_level( settings )
@@ -938,24 +853,24 @@ function generator.generate_archi_level( settings )
 		end
 	end
 
-	for c in level:each( generator.styles[ level.style ].door ) do
+	for c in level:coords( generator.styles[ level.style ].door ) do
 		if level:cross_around( c, wall_cell ) > 2 then
 			level:set_cell( c, wall_cell )
 		end
 	end
 
 	if data.restore_edges then
-		for c in area.edges( result ) do 
+		for c in result:edges() do 
             level:set_cell( c, data.restore_edges )
         end
 	end
 
 	if data.clear_dead_ends then
-		generator.clear_dead_ends( data.clear_dead_ends )
+		generator.fill_dead_ends()
 	end
 
 	if not data.no_fill and ( not data.restore_edges )  then
-		generator.restore_walls( wall_cell )
+		generator.fill_edges( wall_cell )
 	end
 	return result
 end
@@ -985,36 +900,135 @@ function generator.wallin_cell( c, cell_id )
 	return true
 end
 
-function generator.clear_dead_ends( iterations, ar, wall )
-	iterations = iterations or 1
-	local ar      = ar or area.FULL_SHRINKED
-	local applied = false
-	local floor   = generator.styles[ level.style ].floor
-	local door    = generator.styles[ level.style ].door
-	local wall    = wall or generator.styles[ level.style ].wall
-	repeat
-		applied = false
-		for c in level:each( floor, ar ) do
-			if level:cross_around( c, wall ) >= 3 then
-				applied = true
-				level:set_cell( c, wall )
-			end
-		end
-		for c in level:each( door, ar ) do
-			if level:cross_around( c, wall ) >= 3 then
-				applied = true
-				level:set_cell( c, wall )
-			end
-		end
-		iterations = iterations - 1
-	until iterations == 0 or (not applied)
+-- Fills dead ends ( floor or door cells with at least 3 neighbours that are
+-- wall or in wall_list ) with wall ( default: the style's wall ), one layer
+-- per pass, for at most max_depth passes ( omitted or negative: no limit ).
+-- scan_area defaults to the map without its edge. JH's generator.fill_dead_ends
+-- with DRL's open cells, on the current level.
+function generator.fill_dead_ends( wall, scan_area, max_depth, wall_list )
+	local style = generator.styles[ level.style ]
+	wall = wall or style.wall
+	local walls = { wall }
+	for _,v in ipairs( wall_list or {} ) do table.insert( walls, v ) end
+	if max_depth and max_depth < 0 then max_depth = nil end
+	return generator.fill_dead_end_cells( level, { style.floor, style.door }, walls, wall, scan_area, max_depth )
+end
 
-	if not wall then
-		for c in level:each( door, ar ) do
-			if level:cross_around( c, wall ) < 2 then
-				level:set_cell( c, floor )
+-- Port of JH's ring_clear. Fills floor runs bounded by walls on scan lines
+-- moving inward from each edge of a, up to count lines per edge, which removes
+-- dead-end stubs of wide corridors at the edges. Only runs whose length is
+-- within fill_range ( a number for the maximum, or a coord as min, max ) are
+-- filled. Each edge stops at the first line with a candidate run that was not
+-- filled, unless force is set. With safe, runs next to doors are kept.
+function generator.ring_clear( a, count, fill_range, force, wall_id, safe )
+	core.log("generator.ring_clear()")
+	local style = generator.styles[ level.style ]
+	local door  = cells[ style.door ].nid
+	local wall  = cells[ wall_id or style.wall ].nid
+	local walls      = generator.cell_sets[ CELLSET_WALLS ]
+	local wall_list  = generator.cell_lists[ CELLSET_WALLS ]
+	local floors     = generator.cell_sets[ CELLSET_FLOORS ]
+	local floor_list = generator.cell_lists[ CELLSET_FLOORS ]
+	if wall_id then
+		walls     = { [wall] = true }
+		wall_list = { wall }
+	end
+
+	local min_fill, max_fill = 0, 1000000
+	if fill_range then
+		if type( fill_range ) == "number" then
+			max_fill = fill_range
+		else
+			min_fill = fill_range.x
+			max_fill = fill_range.y
+		end
+	end
+
+	-- returns false if the line had a candidate run but nothing was filled
+	local function scan( line )
+		local start   = line.a
+		local stage   = 0
+		local work    = false
+		local attempt = false
+		local cell    = level:get_cell( start )
+		if floors[cell] or walls[cell] then
+			stage = 1
+		end
+		for c in line:coords() do
+			cell = level:get_cell( c )
+			if stage == 0 then
+				if walls[cell] then
+					stage = 1
+				end
+			elseif stage == 1 then
+				if floors[cell] then
+					if safe and level:cross_around( c, door ) > 0 then
+						stage = 0
+					elseif level:around( c, wall_list ) > 3 then
+						stage   = 2
+						start   = c:clone()
+						attempt = true
+					else
+						stage = 0
+					end
+				elseif not walls[cell] then
+					stage = 0
+				end
+			elseif stage == 2 then
+				if level:cross_around( c, floor_list ) == 4 then
+					stage = 0
+				elseif safe and floors[cell] and level:cross_around( c, door ) > 0 then
+					stage = 0
+				elseif walls[cell] then
+					local run = area( start, c:clone() )
+					local dim = math.max( run:dim().x, run:dim().y ) - 1
+					if dim <= max_fill and dim >= min_fill then
+						level:fill( wall, run )
+					end
+					stage = 1
+					work  = true
+				elseif not floors[cell] or
+					( level:cross_around( c, wall_list ) + level:cross_around( c, floor_list ) + level:cross_around( c, door ) ~= 4 ) then
+					stage = 0
+				end
 			end
 		end
+		return ( not attempt ) or work
+	end
+
+	local size = a:dim()
+	local rows = math.min( count, size.y )
+	local cols = math.min( count, size.x )
+	for i = 0,rows-1 do
+		local la = a:shrinked( coord( 0, i ) )
+		if not scan( area( la.a, coord( la.b.x, la.a.y ) ) ) and not force then break end
+	end
+	for i = 0,rows-1 do
+		local la = a:shrinked( coord( 0, i ) )
+		if not scan( area( coord( la.a.x, la.b.y ), la.b ) ) and not force then break end
+	end
+	for i = 0,cols-1 do
+		local la = a:shrinked( coord( i, 0 ) )
+		if not scan( area( la.a, coord( la.a.x, la.b.y ) ) ) and not force then break end
+	end
+	for i = 0,cols-1 do
+		local la = a:shrinked( coord( i, 0 ) )
+		if not scan( area( coord( la.b.x, la.a.y ), la.b ) ) and not force then break end
+	end
+end
+
+-- Adds up to count doors in straight walls with floor on both sides and no
+-- door around, so tree-shaped layouts get some loops.
+function generator.place_extra_doors( count, wall_cell, floor_cell, door_cell )
+	core.log("generator.place_extra_doors()")
+	local style = generator.styles[ level.style ]
+	wall_cell  = wall_cell  or style.wall
+	floor_cell = floor_cell or style.floor
+	door_cell  = door_cell  or style.door
+	for _ = 1, count do
+		local c = generator.random_door_spot( level, { wall_cell }, { floor_cell }, { door_cell } )
+		if not c then return end
+		level:set_cell( c, door_cell )
 	end
 end
 
@@ -1026,13 +1040,14 @@ function generator.remove_needless_doors()
 	local walls = generator.cell_lists[ CELLSET_WALLS ]
 	local did   = cells[ door ].nid
 
-	for c in area.FULL:edges() do
+	local level_area = level:get_area()
+	for c in level_area:edges() do
 		if level:get_cell( c ) == did then
 			level:set_cell( c, wall )
 		end
 	end
 
-	for c in level:each( door, area.FULL_SHRINKED ) do
+	for c in level:coords( door, level_area:shrinked() ) do
 		local wcaround = level:cross_around( c, walls )
 		if wcaround > 2 then
 			level:set_cell( c, wall )
@@ -1287,7 +1302,7 @@ function generator.generate_rivers( settings )
 
 	if destroy_items then
 		local floor = generator.styles[ level.style ].floor
-		for c in level:each( cell ) do
+		for c in level:coords( cell ) do
 			local item = level:get_item(c)
 			if item then
 				if not item.flags[ IF_NODESTROY] then
@@ -1298,7 +1313,7 @@ function generator.generate_rivers( settings )
 			end
 		end
 		if bridge then
-			for c in level:each( bridge ) do
+			for c in level:coords( bridge ) do
 				local item = level:get_item(c)
 				if item and ( not item.flags[ IF_NODESTROY] ) then item:destroy() end
 			end
@@ -1306,58 +1321,126 @@ function generator.generate_rivers( settings )
 	end
 end
 
+local EVENT_FLOOD_BACK_LAG = 3
+
+-- Starts an event flood of cell sweeping the level from its left side
+-- ( direction 1 ) or right side ( direction -1 ). Two waves advance on their
+-- own timers, the back half a step out of phase with the front:
+-- - the front is a dominant flood ( see level:flood_front_step ); its first
+--   step floods the whole edge column and marks it as front. It steps 25%
+--   faster than the back, spreads around walls and overpowers every other
+--   flood;
+-- - the back starts EVENT_FLOOD_BACK_LAG steps behind and moves one column
+--   every step ticks, overwriting whole columns including walls and part of
+--   the next column. Its ragged edge becomes front, so the front also spreads
+--   through the walls it breaks, starting on the front's next step.
+-- Floods started with level:start_flood never enter cell.
+function generator.event_flood_start( cell, direction, step )
+	local edge = MAXX
+	if direction == 1 then edge = 1 end
+	level.data.event = {
+		cell       = cell,
+		direction  = direction,
+		edge       = edge,
+		step       = step,
+		front_step = math.max( math.floor( step * 0.8 ), 1 ),
+		front_time = 0,
+		back_time  = math.floor( step / 2 ),
+		seeded     = false,
+		back       = edge - ( EVENT_FLOOD_BACK_LAG + 1 ) * direction,
+	}
+	level:yield_floods_to( cell )
+end
+
+-- Marks c as front for level:flood_front_step if it holds cell, so the front
+-- spreads from it on its next step.
+local function event_flood_mark( c, nid )
+	if level:get_cell( c ) == nid then
+		level:set_light_flag( c, LFFLOOD, true )
+	end
+end
+
+-- Advances the back by one column and marks its ragged edge as front.
+local function event_flood_back_step( data )
+	local dir   = data.direction
+	data.back   = data.back + dir
+	local back  = data.back
+	local ahead = back + dir
+	if back < 1 or back > MAXX then return end
+	local nid = cells[ data.cell ].nid
+	for y = 1,MAXY do
+		level:flood_tile( coord( back, y ), data.cell )
+	end
+	local partial = ahead >= 1 and ahead <= MAXX
+	local switch  = false
+	for y = 1,MAXY do
+		local edge = back
+		if partial then
+			if switch then
+				level:flood_tile( coord( ahead, y ), data.cell )
+				edge = ahead
+			end
+			if math.random(4) == 1 then switch = not switch end
+		end
+		event_flood_mark( coord( edge, y ), nid )
+	end
+end
+
+-- Spreads the front one step, only from the back's column onwards where it
+-- still matters; its first step floods the edge column and marks it as front.
+local function event_flood_front_step( data )
+	local dir = data.direction
+	if not data.seeded then
+		data.seeded = true
+		local nid = cells[ data.cell ].nid
+		for y = 1,MAXY do
+			local c = coord( data.edge, y )
+			level:flood_tile( c, data.cell )
+			event_flood_mark( c, nid )
+		end
+		return
+	end
+	local back = data.back
+	if dir == 1 and back <= MAXX then
+		level:flood_front_step( data.cell, generator.cell_lists[ CELLSET_WALLS ], area( math.max( back, 1 ), 1, MAXX, MAXY ), true )
+	elseif dir == -1 and back >= 1 then
+		level:flood_front_step( data.cell, generator.cell_lists[ CELLSET_WALLS ], area( 1, 1, math.min( back, MAXX ), MAXY ), true )
+	end
+end
+
 function generator.event_flood_setup( params )
 	assert( params.cell, "event_flood_setup: .cell required!" )
 	assert( params.stairs, "event_flood_setup: .stairs required!" )
-	local data      = level.data.event
-	data.timer      = 0
-	data.step       = math.max( 200 - level.danger_level - DIFFICULTY * 5, params.min_step or 40 )
-	data.direction  = (math.random(2)*2)-3
-	data.flood_min  = 0
-	data.destroy    = params.destroy or false
-	data.cell       = params.cell
-	if data.direction == -1 then
-		data.flood_min = 80
-	else
-		data.direction = 1
-	end
-
+	local direction = (math.random(2)*2)-3
+	local step      = math.max( 200 - level.danger_level - DIFFICULTY * 5, params.min_step or 40 )
 	if params.rush_danger and level.danger_level > params.rush_danger and math.random(5) == 1 then
-		data.step = 25
+		step = 25
 	end
+	generator.event_flood_start( params.cell, direction, step )
 
 	local left  = generator.safe_empty_coord( area(2,2,20,19) )
 	local right = generator.safe_empty_coord( area(60,2,78,19) )
 
-	for c in level:each( params.stairs ) do
+	for c in level:coords( params.stairs ) do
 		level.map[ c ] = generator.styles[ level.style ].floor
 	end
 
-	if data.direction == 1 then left, right = right, left end
+	if direction == 1 then left, right = right, left end
 	player:displace( right )
 	level.map[ left ] = params.stairs
 end
 
 function generator.events_flood_tick()
-	local data = level.data.event
-	data.timer = data.timer + 1
-	if data.timer == data.step then
-		data.timer = 0
-		data.flood_min = data.flood_min + data.direction
-		if data.flood_min >= 1 and data.flood_min <= MAXX then
-			for y = 1,MAXY do
-				level:flood_tile( coord( data.flood_min, y ), data.cell, data.destroy )
-			end
-		end
-		if data.flood_min + data.direction >= 1 and data.flood_min + data.direction  <= MAXX then
-			local switch = false
-			for y = 1,MAXY do
-				if switch then
-					level:flood_tile( coord( data.flood_min + data.direction, y ), data.cell, data.destroy )
-				end
-				if math.random(4) == 1 then switch = not switch end
-			end
-		end
+	local data    = level.data.event
+	-- The front goes first, so seeds the back places spread only on a later step.
+	data.front_time = data.front_time + 1
+	if data.front_time >= data.front_step then
+		data.front_time = 0
+		event_flood_front_step( data )
 	end
-	level:recalc_fluids()
+	data.back_time = data.back_time + 1
+	if data.back_time >= data.step then
+		data.back_time = 0
+		event_flood_back_step( data )
+	end
 end

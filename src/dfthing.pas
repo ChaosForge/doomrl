@@ -43,8 +43,6 @@ protected
   FSprite       : TSprite;
   FMelSprite    : TSprite;
   FSoundID      : String16;
-  FAnimCount    : Word;
-  FDrawPosition : TVec2i;
   FPerks        : TPerks;
   {$TYPEINFO ON}
 public
@@ -52,8 +50,6 @@ public
   property SoundID      : String16 read FSoundID          write FSoundID;
   property Sprite       : TSprite  read GetSprite         write FSprite;
   property MelSprite    : TSprite  read FMelSprite        write FMelSprite;
-  property AnimCount    : Word     read FAnimCount        write FAnimCount;
-  property DrawPosition : TVec2i   read FDrawPosition     write FDrawPosition;
 published
   property SpriteID   : DWord    read FSprite.SpriteID[0] write FSprite.SpriteID[0];
   property Frames     : Word     read FSprite.Frames      write FSprite.Frames;
@@ -65,19 +61,16 @@ implementation
 
 uses typinfo, variants,
      vdebug, vtig,
-     drlgamedata, dflevel, drllua;
+     drlgamedata, dflevel, drllua, drlpresentation;
 
 constructor TThing.Create( const aID : AnsiString; aContext : TNodeContext );
 begin
   inherited Create( aID, aContext );
-  FAnimCount    := 0;
-  FDrawPosition := Vec2i( 0, 0 );
   FPerks        := nil;
 end;
 
 procedure TThing.LuaLoad( aTable : TLuaTable );
 begin
-  FAnimCount   := 0;
   FPerks       := nil;
   FGylph.ASCII := aTable.getChar('ascii');
   FGylph.Color := aTable.getInteger('color');
@@ -238,8 +231,9 @@ end;
 procedure TThing.WriteToStream( aStream : TStream );
 begin
   inherited WriteToStream( aStream );
-  aStream.Write( FSprite,  SizeOf( FSprite ) );
-  aStream.Write( FSoundID, SizeOf( FSoundID ) );
+  aStream.Write( FSprite,    SizeOf( FSprite ) );
+  aStream.Write( FMelSprite, SizeOf( FMelSprite ) );
+  aStream.Write( FSoundID,   SizeOf( FSoundID ) );
   aStream.Write( FHP,      SizeOf( FHP ) );
   aStream.Write( FArmor,   SizeOf( FArmor ) );
 
@@ -255,15 +249,15 @@ end;
 constructor TThing.CreateFromStream( aStream : TStream; aContext : TNodeContext; aPerkDefinitions : TPerkDefinitions );
 begin
   inherited CreateFromStream( aStream, aContext );
-  aStream.Read( FSprite,  SizeOf( FSprite ) );
-  aStream.Read( FSoundID, SizeOf( FSoundID ) );
+  aStream.Read( FSprite,    SizeOf( FSprite ) );
+  aStream.Read( FMelSprite, SizeOf( FMelSprite ) );
+  aStream.Read( FSoundID,   SizeOf( FSoundID ) );
   aStream.Read( FHP,      SizeOf( FHP ) );
   aStream.Read( FArmor,   SizeOf( FArmor ) );
 
   FPerks := nil;
   if aStream.ReadByte > 0 then
     FPerks           := TPerks.CreateFromStream( aStream, Self, aPerkDefinitions );
-  FAnimCount := 0;
 end;
 
 destructor TThing.Destroy;

@@ -8,7 +8,7 @@ unit drllua;
 interface
 
 uses sysutils, classes,
-     vluagamestack, vlua, vlualibrary, vrltools, vutil, vdf, viotypes, vnode,
+     vluagamestack, vlua, vlualibrary, vutil, vdf, viotypes, vnode,
      dfitem, dfbeing, dfthing, dfdata, drlmodule, drlhelp, drlio;
 
 type
@@ -58,7 +58,7 @@ TDRLLua = class(TLua)
 implementation
 
 uses typinfo, variants,
-     vdebug, vluatools, vluadungen, vluaentitynode, vluatype, vtigstyle, vparticleengine,
+     vdebug, vluatools, vluadungen, vluaentitynode, vtigstyle, vparticleengine,
      dfplayer, dflevel, drlhooks;
 
 function lua_statistics_get_date(L: Plua_State): Integer; cdecl;
@@ -88,18 +88,6 @@ begin
   lua_pushnumber(L, Curr.Year);
   lua_setfield(L, -2, 'year');
   Exit(1);
-end;
-
-function lua_core_add_to_cell_set(L: Plua_State): Integer; cdecl;
-var State : TLuaGameStack;
-begin
-  State.Init(L);
-  case State.ToInteger(1) of
-    0 : State.Error('Bad Cellset in Lua!');
-    CELLSET_FLOORS  : Include(CellFloors,State.ToInteger(2));
-    CELLSET_WALLS   : Include(CellWalls ,State.ToInteger(2));
-  end;
-  Result := 0;
 end;
 
 // ************************************************************************ //
@@ -334,6 +322,7 @@ begin
   iTop := lua_gettop( L );
   if iTop > 2 then
   begin
+    Initialize( iParams );
     SetLength( iParams, iTop - 2 );
     for i := 3 to iTop do
     begin
@@ -359,10 +348,9 @@ begin
   Result := 0;
 end;
 
-const lua_core_lib : array[0..2] of luaL_Reg = (
-    ( name : 'add_to_cell_set'; func : @lua_core_add_to_cell_set),
-    ( name : 'callback';        func : @lua_core_callback),
-    ( name : nil;               func : nil; )
+const lua_core_lib : array[0..1] of luaL_Reg = (
+    ( name : 'callback'; func : @lua_core_callback),
+    ( name : nil;        func : nil; )
 );
 
 function TDRLLua.GetCoreModuleID : AnsiString;
@@ -390,7 +378,6 @@ begin
   RegisterUIDClass( Raw );
   RegisterCoordClass( Raw );
   RegisterAreaClass( Raw );
-  RegisterAreaFull( Raw, NewArea( NewCoord2D(1,1), NewCoord2D(MaxX,MaxY) ) );
   RegisterWeightTableClass( Raw );
 
   SetValue('WINDOWSVERSION', {$IFDEF WINDOWS}1{$ELSE}0{$ENDIF});

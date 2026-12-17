@@ -292,12 +292,7 @@ function drl.register_regular_items()
 			OnPickup = function(self,being)
 				being:msg( "Everything seems clear now." )
 				ui.blink(WHITE,50)
-				for c in area.FULL() do
-					local cell = cells[ level.map[ c ] ]
-					if cell.flags[ CF_BLOCKMOVE ] or cell.flags[ CF_NOCHANGE ] then
-						level:set_light_flag( c, LFEXPLORED, true )
-					end
-				end
+				level:reveal_structure()
 				level.flags[ LF_ITEMSVISIBLE ] = true
 				if being:has_property( "MAP_EXPERT" ) then
 					being:msg( "You download tracking data to your PDA." )
@@ -322,12 +317,7 @@ function drl.register_regular_items()
 			OnPickup = function(self,being)
 				being:msg( "You download tracking data to your PDA." )
 				ui.blink(LIGHTGREEN,50)
-				for c in area.FULL() do
-					local cell = cells[ level.map[ c ] ]
-					if cell.flags[ CF_BLOCKMOVE ] or cell.flags[ CF_NOCHANGE ] then
-						level:set_light_flag( c, LFEXPLORED, true )
-					end
-				end
+				level:reveal_structure()
 				level.flags[ LF_ITEMSVISIBLE ] = true
 				level.flags[ LF_BEINGSVISIBLE ] = true
 			end,
@@ -1277,7 +1267,8 @@ function drl.register_regular_items()
 					damage   = "5d5",
 					color    = RED,
 					sound_id = "barrel.explode",
-				}, "barrel" )
+					killed_by = "barrel",
+				}, self )
 			end,
 		},
 	}
@@ -1301,7 +1292,7 @@ function drl.register_regular_items()
 		runtime    = {
 			OnDestroy = function( self, c )
 				if level:is_visible( c ) then ui.msg( "The barrel explodes!" ) end
-				level:destroy_to( c, "acid" )
+				level:flood_tile( c, "acid" )
 				level:explosion( c, {
 					range       = 3,
 					delay       = 40,
@@ -1309,9 +1300,13 @@ function drl.register_regular_items()
 					color       = GREEN,
 					damage_type = DAMAGE_ACID,
 					sound_id    = "barrel.explode",
-					flags       = { EFRANDOMCONTENT },
-					content     = "acid",
-				}, "barrel" )
+					killed_by   = "barrel",
+				}, self )
+			end,
+			OnAreaDamage = function( self, c, damage )
+				if level:can_spill( c ) and ( damage > 20 or math.random( 2 ) == 2 ) then
+					level:flood_tile( c, "acid" )
+				end
 			end,
 		},
 	}
@@ -1335,7 +1330,7 @@ function drl.register_regular_items()
 		runtime    = {
 			OnDestroy = function( self, c )
 				if level:is_visible( c ) then ui.msg( "The barrel explodes!" ) end
-				level:destroy_to( c, "lava" )
+				level:flood_tile( c, "lava" )
 				level:explosion( c, {
 					range       = 2,
 					delay       = 40,
@@ -1343,8 +1338,13 @@ function drl.register_regular_items()
 					color       = RED,
 					sound_id    = "barrel.explode",
 					damage_type = DAMAGE_FIRE,
-					content     = "lava",
-				}, "barrel" )
+					killed_by   = "barrel",
+				}, self )
+			end,
+			OnAreaDamage = function( self, c, damage )
+				if damage > 20 and level:can_spill( c ) then
+					level:flood_tile( c, "lava" )
+				end
 			end,
 		},
 	}
@@ -1371,7 +1371,6 @@ function drl.register_regular_items()
 	register_item "lever_flood_water"
 	{
 		name     = "lever",
-		color_id = "lever",
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
@@ -1384,13 +1383,13 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUse = function(self,being)
 				statistics.levers_pulled = statistics.levers_pulled + 1
 				ui.msg("Suddenly water starts gushing from the ground!")
-				level:flood( "water", self.TARGET_AREA )
+				core.lever_flood( self, "water" )
 				return true
 			end,
 		},
@@ -1400,7 +1399,6 @@ function drl.register_regular_items()
 	register_item "lever_flood_acid"
 	{
 		name     = "lever",
-		color_id = "lever",
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
@@ -1413,19 +1411,17 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUse = function(self,being)
 				statistics.levers_pulled = statistics.levers_pulled + 1
-				if self.TARGET_AREA:size() >= area.FULL_SHRINKED:size() then
-					-- Really?  Censoring "f***" when the plot has it?
+				if core.lever_flood( self, "acid" ) then
 					ui.msg("WTF?! Acid splashes everywhere!")
 					being:add_history("He flooded the entire @1 with acid!")
 				else
 					ui.msg("Green acid covers the floor!")
 				end
-				level:flood( "acid", self.TARGET_AREA )
 				return true
 			end,
 		},
@@ -1437,7 +1433,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "dangerous",
@@ -1447,18 +1442,17 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUse = function(self,being)
 				statistics.levers_pulled = statistics.levers_pulled + 1
-				if self.TARGET_AREA:size() >= area.FULL_SHRINKED:size() then
+				if core.lever_flood( self, "lava" ) then
 					ui.msg("Oh shit... oh shit... OH SHIT!!!!")
 					being:add_history("He flooded the entire @1 with lava!")
 				else
 					ui.msg("The ground explodes in flames!")
 				end
-				level:flood( "lava", self.TARGET_AREA )
 				return true
 			end,
 		},
@@ -1470,7 +1464,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "beneficial",
@@ -1480,7 +1473,7 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUse = function(self,being)
@@ -1503,7 +1496,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "neutral",
@@ -1512,7 +1504,7 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUse = function(self,being)
@@ -1535,7 +1527,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "dangerous",
@@ -1545,21 +1536,18 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUse = function(self,being)
 				statistics.levers_pulled = statistics.levers_pulled + 1
-				local room = self.TARGET_AREA:clamped( area.FULL_SHRINKED )
+				local room = self.TARGET_AREA:clamped( level:get_area():shrinked() )
 				level:play_sound( "barrel.explode", being.position )
-				for c in room() do
-					local tile = cells[level.map[c]]
-					if tile.set == CELLSET_WALLS or tile.set == CELLSET_DOORS then
-						if math.random(10) == 1 then
-							level:play_sound( "barrel.explode", c, math.random(500) + 500 )
-						end
-						generator.destroy_cell( c )
+				for c in level:coords( generator.merge_cell_lists( generator.cell_lists[ CELLSET_WALLS ], generator.cell_lists[ CELLSET_DOORS ] ), room ) do
+					if math.random(10) == 1 then
+						level:play_sound( "barrel.explode", c, math.random(500) + 500 )
 					end
+					generator.destroy_cell( c )
 				end
 				ui.msg("The walls explode!")
 				return true
@@ -1573,7 +1561,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "dangerous",
@@ -1581,7 +1568,7 @@ function drl.register_regular_items()
 
 		flags  = { IF_FEATURENAME },
 
-		properties = { TARGET_AREA = area.FULL_SHRINKED },
+		properties = { TARGET_AREA = false },
 		perks      = { "perk_lever_description" },
 		runtime    = {
 			OnUseCheck = function( self )
@@ -1615,7 +1602,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "beneficial",
@@ -1678,7 +1664,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "beneficial",
@@ -1723,7 +1708,6 @@ function drl.register_regular_items()
 		color    = WHITE,
 		sprite   = SPRITE_LEVER,
 		weight   = 0,
-		color_id = "lever",
 
 		type       = ITEMTYPE_LEVER,
 		good       = "beneficial",

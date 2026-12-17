@@ -99,7 +99,7 @@ implementation
 
 uses {$IFDEF WINDOWS}windows,{$ENDIF}
      {$IFDEF WINDOWS}vos,{$ENDIF} vdebug, vlog, vluastate, vluastore,
-     dfmap, drlconfiguration, drlgfxio, drlhooks, drllua, drltextio, drlworkshop;
+     drlconfiguration, drlgfxio, drlhooks, drllua, drltextio, drlworkshop;
 
 type TDRLConfigurationState = class( TDRLConfiguration )
   private
@@ -154,9 +154,15 @@ end;
 
 destructor TDRLRuntime.Destroy;
 begin
-  ReleaseSession;
+  // The IO keeps the window mode and size in the user settings, which also
+  // change outside the settings view (Alt+Enter, resizing).
+  if ( IO <> nil ) and GraphicsVersion then
+    ( Configuration as TDRLConfiguration ).Write( Paths.SettingsPath );
+  // IO is nil when CreateIO failed during construction; no session or IO
+  // bindings exist then.
+  if IO <> nil then ReleaseSession;
   UnloadGameData;
-  IO.BindStore( nil );
+  if IO <> nil then IO.BindStore( nil );
   FreeAndNil(FModErrors);
   FreeAndNil(FModules);
   inherited Destroy;
@@ -179,10 +185,14 @@ end;
 
 function TDRLRuntime.CreateIO : TIORL;
 begin
+  // The driver is created first, so a driver failure leaves no partially
+  // constructed IO. The IO owns the driver from its constructor onward.
   if GraphicsVersion then
-    Result := TDRLGFXIO.Create( Self.Configuration as TDRLConfiguration, Config )
+    Result := TDRLGFXIO.Create( TDRLGFXIO.CreateDriver( Self.Configuration as TDRLConfiguration ),
+      Self.Configuration as TDRLConfiguration, Config )
   else
-    Result := TDRLTextIO.Create( Self.Configuration as TDRLConfiguration, Config );
+    Result := TDRLTextIO.Create( TDRLTextIO.CreateDriver,
+      Self.Configuration as TDRLConfiguration, Config );
 end;
 
 function TDRLRuntime.CreateLua : TLua;
@@ -313,6 +323,9 @@ begin
   FLua.CallDefaultResult := True;
   FSessionHooks := LoadHooks( FLua, [FCoreModuleID], SessionHooks );
   SafeCallModuleHook(Hook_OnLoad, []);
+  FLua.Call( ['core', 'validate'], [] );
+  // Restores achievements whose unlock did not reach the store when earned.
+  FStore.ReconcileAchievements( FHOF.GetEarnedAchievements );
   IO.Reconfigure(Config);
   IO.PrepareGraphics;
 
@@ -417,12 +430,10 @@ end;
 
 procedure TDRLApplication.DefineOptions;
 begin
+  inherited DefineOptions;
   AddFlag('god', #0, 'Enable god mode.');
   AddValueOption('publish', #0, 'WORKSHOP_ID', 'Publish WORKSHOP_ID to Steam Workshop.');
   AddFlag('no-sound', #0, 'Disable sound and music.');
-  AddFlag('windowed', #0, 'Force windowed mode.');
-  AddFlag('graphics', #0, 'Force graphical mode.');
-  AddFlag('console', #0, 'Force console mode.');
   AddValueOption('name', #0, 'PLAYER_NAME', 'Use PLAYER_NAME for every game.');
   AddValueOption('module', #0, 'MODULE_ID', 'Use MODULE_ID as the core module.');
   AddValueOption('modules-file', #0, 'FILE', 'Load external module paths from FILE.');
@@ -453,13 +464,9 @@ begin
       aPaths.ConfigurationPath := aPaths.ResourcePath + 'godmode.lua';
   end;
 
-  ForceNoAudio  := HasOption('no-sound');
-  ForceWindowed := HasOption('windowed');
-  ForceGraphics := HasOption('graphics');
-  ForceConsole  := HasOption('console');
-
-  if ForceGraphics then GraphicsVersion := True;
-  if ForceConsole then GraphicsVersion := False;
+  ForceNoAudio    := HasOption('no-sound');
+  DisplayLaunch   := Launch;
+  GraphicsVersion := DisplayLaunch.GraphicsMode( GraphicsVersion );
 end;
 
 function TDRLApplication.CreateConfiguration( var aPaths : TGamePaths ) : TObject;

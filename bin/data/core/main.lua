@@ -1,5 +1,5 @@
-core.declare( "VERSION_ENGINE",      "0.10.12c" )
-core.declare( "VERSION_ENGINE_SAVE", "0.10.12" )
+core.declare( "VERSION_ENGINE",      "0.10.13" )
+core.declare( "VERSION_ENGINE_SAVE", "0.10.13" )
 
 require( "core:constants" )
 require( "core:commands" )
@@ -32,20 +32,29 @@ core.options = {
 
 module = false
 
+local function add_to_generator_cell_set( set, c )
+	if not generator.cell_sets[ set ] then
+		generator.cell_sets[ set ] = {}
+	end
+	generator.cell_sets[ set ][ c.id ] = true
+	generator.cell_sets[ set ][ c.nid ] = true
+	if not generator.cell_lists[ set ] then
+		generator.cell_lists[ set ] = {}
+	end
+	table.insert( generator.cell_lists[ set ], c.nid )
+end
+
 register_cell = core.register_storage( "cells", "cell", function( c )
 		c.asciilow   = c.asciilow or c.ascii
 		c.hp         = c.hp or c.armor
 		if c.set then
-			core.add_to_cell_set( c.set, c.nid )
-			if not generator.cell_sets[ c.set ] then
-				generator.cell_sets[ c.set ] = {}
-			end
-			generator.cell_sets[ c.set ][ c.id ] = true
-			generator.cell_sets[ c.set ][ c.nid ] = true
-			if not generator.cell_lists[ c.set ] then
-				generator.cell_lists[ c.set ] = {}
-			end
-			table.insert( generator.cell_lists[ c.set ], c.nid )
+			add_to_generator_cell_set( c.set, c )
+		end
+		if c.flags[ CF_OPENABLE ] or not c.flags[ CF_BLOCKMOVE ] then
+			add_to_generator_cell_set( CELLSET_PASSABLE, c )
+		end
+		if c.flags[ CF_BLOCKMOVE ] or c.flags[ CF_NOCHANGE ] then
+			add_to_generator_cell_set( CELLSET_STRUCTURE, c )
 		end
 		core.register_cell( c.nid )
 	end	
@@ -97,6 +106,10 @@ local function add_perks( self, perks )
 end
 
 register_trait = core.register_storage( "traits", "trait", function( trait )
+	-- Hybrid table: ordered array for display, keys for lookup.
+	for _, tag in ipairs( trait.tags ) do
+		trait.tags[ tag ] = true
+	end
 	local runtime_id
 	if trait.runtime and next( trait.runtime ) then
 		runtime_id = "perk_trait_"..trait.id
@@ -252,6 +265,7 @@ function core.check_award_requirements( t )
 			return false
 		end
 	end
+	if t.schallenge and not core.is_challenge( t.schallenge ) then return false end
 	if t.kills then
 		if statistics.unique_kills < statistics.max_unique_kills * t.kills then
 			return false
@@ -272,6 +286,7 @@ local function copy_master_requirements( source, trait )
 	{
 		winonly    = true,
 		challenge  = source.challenge,
+		schallenge = source.schallenge,
 		difficulty = source.difficulty,
 		kills       = source.kills,
 		trait       = trait,
@@ -479,7 +494,7 @@ register_being         = core.register_storage( "beings", "being", function( bp 
 			self:add_property( "resist", {} )
 			if bp.resist then
 				for k,v in pairs( bp.resist ) do
-					self.resist[ k ] = v
+					self.resist[ k ] = core.resolve_resist( v )
 				end
 			end
 			-- Explicit parent constructors must not reapply defaults or perks.
@@ -513,6 +528,35 @@ register_perk "perk_lever_description"
 		return "lever"
 	end,
 }
+
+-- Drives the floods started with level:start_flood, in the order they were
+-- started. They are blocked by walls and by fluid given to level:yield_floods_to.
+register_perk "perk_incremental_flood"
+{
+	OnTick = function( self, time )
+		local blocked = level.data.flood_blocked or generator.cell_lists[ CELLSET_WALLS ]
+		for _,flood in ipairs( level.data.floods ) do
+			flood.timer = flood.timer + 1
+			if flood.timer >= flood.tick_rate then
+				flood.timer = 0
+				level:flood_front_step( flood.fluid, blocked, flood.target )
+			end
+		end
+	end,
+}
+
+-- Starts or extends a flood of fluid_id from lever over its TARGET_AREA.
+-- Room floods spread twice as fast as level-wide ones. Returns whether the
+-- flood covers the whole level.
+function core.lever_flood( lever, fluid_id )
+	local whole_level = lever.TARGET_AREA:size() >= level:get_area():shrinked():size()
+	local tick_rate   = ({ 30, 20, 15, 10, 10 })[ DIFFICULTY ] or 10
+	if not whole_level then
+		tick_rate = math.floor( tick_rate / 2 )
+	end
+	level:start_flood( fluid_id, lever.position, lever.TARGET_AREA, tick_rate )
+	return whole_level
+end
 
 register_perk "perk_itemset"
 {
@@ -556,10 +600,6 @@ register_item          = core.register_storage( "items", "item", function( ip )
 			ip.damage_bonus = tonumber(damage_bonus) or 0
 		end
 
-		if ip.explosion and ip.explosion.content then
-			ip.explosion.content = cells[ip.explosion.content].nid
-		end
-
 		if core.options.auto_glow_items then
 			if not ip.glow then
 				if ip.flags[ IF_EXOTIC ] then 
@@ -577,7 +617,7 @@ register_item          = core.register_storage( "items", "item", function( ip )
 			self:add_property( "resist", {} )
 			if ip.resist then
 				for k,v in pairs( ip.resist ) do
-					self.resist[ k ] = v
+					self.resist[ k ] = core.resolve_resist( v )
 				end
 			end
 			self:add_property( "group", ip.group or "" )
@@ -702,6 +742,70 @@ end
 
 function core.is_challenge( chal_id )
 	return CHALLENGE == chal_id or SCHALLENGE == chal_id
+end
+
+-- Called by the engine once every module has finished loading.
+function core.validate()
+	-- Secondary entries name challenges the way the challenge menu resolves them.
+	local function secondary_id( entry )
+		return "challenge_"..string.lower( entry )
+	end
+
+	local function allows_secondary( primary, secondary )
+		for _, entry in ipairs( primary.secondary or {} ) do
+			if secondary_id( entry ) == secondary.id then return true end
+		end
+		return false
+	end
+
+	local function validate_requirements( kind, id, r )
+		if not r then return end
+		local prefix = kind.." '"..id.."': "
+		if r.challenge and r.challenge ~= "" then
+			assert( chal[ r.challenge ], prefix.."unknown challenge '"..r.challenge.."'!" )
+		end
+		if r.schallenge then
+			local first  = chal[ r.challenge or "" ]
+			local second = chal[ r.schallenge ]
+			assert( first,  prefix.."secondary challenge requires a primary challenge!" )
+			assert( second, prefix.."unknown secondary challenge '"..r.schallenge.."'!" )
+			assert( allows_secondary( first, second ) or allows_secondary( second, first ),
+				prefix..first.id.." and "..second.id.." cannot be played together!" )
+		end
+	end
+
+	local perk_owners = { "traits", "klasses", "ais", "chal", "levels", "beings", "items" }
+
+	for _, m in ipairs( medals ) do
+		validate_requirements( "Medal", m.id, m.requirements )
+	end
+	for _, b in ipairs( badges ) do
+		validate_requirements( "Badge", b.id, b.requirements )
+		if b.klass ~= "" then
+			assert( klasses[ b.klass ], "Badge '"..b.id.."': unknown klass '"..b.klass.."'!" )
+		end
+	end
+	for _, c in ipairs( chal ) do
+		for _, entry in ipairs( c.secondary or {} ) do
+			assert( chal[ secondary_id( entry ) ], "Challenge '"..c.id.."': unknown secondary '"..entry.."'!" )
+		end
+	end
+	for _, storage in ipairs( perk_owners ) do
+		for _, owner in ipairs( _G[ storage ] ) do
+			for _, perk_id in ipairs( owner.perks or {} ) do
+				assert( perks[ perk_id ], storage.." '"..owner.id.."': unknown perk '"..perk_id.."'!" )
+			end
+		end
+	end
+end
+
+function core.has_trait_tag( tag )
+	for i = 1,traits.__counter do
+		if traits[i].tags[ tag ] and player:get_trait( i ) > 0 then
+			return true
+		end
+	end
+	return false
 end
 
 function core.proto_weight( proto, weights, one_only )

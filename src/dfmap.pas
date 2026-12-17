@@ -34,10 +34,12 @@ type TCell = class
   BlDesc      : AnsiString;
   DR          : Byte;
   HP          : Byte;
-  AffectedBy  : TDamageType;
+  AffectedBy  : TDamageTypes;
   Flags       : TFlags;
   Hooks       : TCellHooks;
   MoveCost    : Single;
+  // Time in ms a change to or from this cell takes to be shown.
+  Fade        : Word;
   bloodto     : AnsiString;
   destroyto   : AnsiString;
   raiseto     : AnsiString;
@@ -50,6 +52,9 @@ type
 
 TCells = class
          public
+           // Cell 0, "no cell" in a map (an empty or cleared level, no
+           // overlay), is defined as an inert cell without flags or look.
+           constructor Create;
            procedure RegisterCell( aLua : TLua; aCellNum : Byte );
            destructor Destroy; override;
          private
@@ -65,14 +70,27 @@ implementation
 
 uses sysutils, vdebug;
 
+constructor TCells.Create;
+begin
+  inherited Create;
+  SetLength( FData, 100 );
+  FData[0] := TCell.Create;
+  FData[0].PicChr   := ' ';
+  FData[0].PicLow   := ' ';
+  FData[0].MoveCost := 1.0;
+  FMaxCells := 0;
+end;
+
 procedure TCells.RegisterCell( aLua : TLua; aCellNum : byte );
-var iHook    : TCellHook;
-    iCell    : TCell;
-    iTable   : TLuaTable;
-    iSubTable: TLuaTable;
-    iBase    : TSprite;
-    iSprite  : TSprite;
-    iSize, i : Integer;
+var iHook          : TCellHook;
+    iCell          : TCell;
+    iTable         : TLuaTable;
+    iSubTable      : TLuaTable;
+    iBase          : TSprite;
+    iSprite        : TSprite;
+    iSize, i       : Integer;
+    iAffectedFlags : TFlags;
+    iAffectedBy    : TDamageTypes absolute iAffectedFlags;
 begin
   if aCellNum >= High( FData ) then
   begin
@@ -118,16 +136,20 @@ begin
     iCell.BlDesc    := getString('blname');
     iCell.DR        := getInteger('armor');
     iCell.HP        := getInteger('hp');
-    iCell.AffectedBy := TDamageType( getInteger( 'affected_by', Ord( Damage_None ) ) );
+    iAffectedFlags  := getFlags( 'affected_by', [] );
+    iCell.AffectedBy:= iAffectedBy;
     iCell.Flags     := getFlags('flags');
     iCell.bloodto   := getString('bloodto');
     iCell.destroyto := getString('destroyto');
     iCell.raiseto   := getString('raiseto');
     iCell.MoveCost  := getFloat('move_cost', 1.0 );
+    // Corpses appear as their death clip ends, which already shows them.
+    if CF_CORPSE in iCell.Flags
+      then iCell.Fade := getInteger( 'fade', 0 )
+      else iCell.Fade := getInteger( 'fade', 200 );
     FillChar( iCell.Sprite,      SizeOf(iCell.Sprite),      0 );
     FillChar( iCell.Deco,        SizeOf(iCell.Deco),        0 );
-    Initialize( iBase );
-    FillChar( iBase,             SizeOf(iBase),             0 );
+    iBase := Default( TSprite );
     ReadSprite( iTable, iBase );
     if iTable.IsTable( 'sprite' ) then
     begin
