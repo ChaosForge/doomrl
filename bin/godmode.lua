@@ -98,7 +98,58 @@ Keytable["F8"] = function()
 	ui.msg("+5000 Experience!")
 	player:add_exp(5000)
 end
-Keytable["SHIFT+F8"] = function() 
+-- ltest( id ) - warp to a level for testing
+--   level id: warps to it if this run has it, otherwise appends it as a
+--     special of the current level and warps there
+--   generator id: appends a level using only that generator, modelled on
+--     the first level that uses it (or the current level), and warps there
+function ltest( id )
+	local episode = player.episode
+	local current = episode[ level.index ]
+	local entry
+
+	if levels[ id ] then
+		for i,e in ipairs( episode ) do
+			if e.script == id then
+				game.exit( i )
+				return
+			end
+		end
+		entry = {
+			script  = id,
+			style   = current.style,
+			danger  = current.danger,
+			depth   = current.depth,
+			episode = current.episode,
+			name    = levels[ id ].name,
+			exit    = level.index + 1,
+			seed    = core.level_seed( id ),
+		}
+	elseif generators[ id ] then
+		local index
+		for i,e in ipairs( episode ) do
+			for _,g in ipairs( e.generators or {} ) do
+				if g.id == id then index = index or i end
+			end
+		end
+		index = index or level.index
+		entry = table.copy( episode[ index ] )
+		entry.name       = entry.name or ( entry.script and levels[ entry.script ].name ) or id
+		entry.script     = nil
+		entry.special    = nil
+		entry.branch     = nil
+		entry.exit       = episode[ index ].exit or ( index + 1 )
+		entry.generators = { { id = id } }
+		entry.seed       = core.level_seed()
+	else
+		error( "ltest: "..id.." is neither a level nor a generator" )
+	end
+
+	table.insert( episode, entry )
+	game.exit( #episode )
+end
+
+Keytable["SHIFT+F8"] = function()
 	ui.msg("ARMAGEDDON!")
 	local list = {}
 	for b in level:beings() do
